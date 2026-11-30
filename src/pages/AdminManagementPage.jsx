@@ -25,7 +25,7 @@ import {
   downloadLicenseFile,
   fetchLicenses,
 } from "@/shared/api/licenseService";
-import { createUserAccount, fetchUsers } from "@/shared/api/userService";
+import { createUserAccount, fetchUsers, resetUserPassword } from "@/shared/api/userService";
 import { useAuth } from "@/shared/context/AuthContext";
 import { fetchLocalLicenseStatus } from "@/shared/api/localLicenseService";
 
@@ -64,9 +64,9 @@ function normalize(value, fallback = "ACTIVE") {
 }
 
 function statusClasses(status) {
-  return normalize(status) === "BLOCKED"
-    ? "border-red-100 bg-red-50 text-red-700"
-    : "border-emerald-100 bg-emerald-50 text-emerald-700";
+  if (normalize(status, "UNASSIGNED") === "ACTIVE") return "border-emerald-100 bg-emerald-50 text-emerald-700";
+  if (normalize(status, "UNASSIGNED") === "BLOCKED") return "border-red-100 bg-red-50 text-red-700";
+  return "border-amber-100 bg-amber-50 text-amber-800";
 }
 
 function downloadBlob(blob, fileName) {
@@ -81,7 +81,7 @@ function downloadBlob(blob, fileName) {
 }
 
 export default function AdminManagementPage() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const isSuperAdmin = normalize(user?.role, "USER") === "SUPER_ADMIN";
   const [licenseStatus, setLicenseStatus] = useState(null);
   const [activeTab, setActiveTab] = useState("companies");
@@ -96,6 +96,10 @@ export default function AdminManagementPage() {
   const [workingId, setWorkingId] = useState("");
   const [message, setMessage] = useState("");
   const [messageType, setMessageType] = useState("");
+  const [resetAccount, setResetAccount] = useState(null);
+  const [resetPassword, setResetPassword] = useState("");
+  const [confirmResetPassword, setConfirmResetPassword] = useState("");
+  const [resetSaving, setResetSaving] = useState(false);
 
   const companyById = useMemo(() => {
     const map = new Map();
@@ -122,6 +126,22 @@ export default function AdminManagementPage() {
       setMessage("");
       setMessageType("");
     }, 3500);
+  }
+
+  function closeReset() { setResetAccount(null); setResetPassword(""); setConfirmResetPassword(""); }
+
+  async function handlePasswordReset(event) {
+    event.preventDefault();
+    if (resetPassword !== confirmResetPassword) { showMessage("Passwords do not match.", "error"); return; }
+    setResetSaving(true);
+    try {
+      const account = resetAccount;
+      const response = await resetUserPassword(account.id, resetPassword);
+      if (!response?.success) { showMessage(response?.message || "Password could not be updated.", "error"); return; }
+      closeReset();
+      if (String(account.id) === String(user?.id)) { await logout(); return; }
+      showMessage("Password updated; existing sessions for this account were revoked.");
+    } finally { setResetSaving(false); }
   }
 
   async function loadCurrentLicense() {
@@ -438,6 +458,7 @@ export default function AdminManagementPage() {
                     <th className="px-4 py-3">Company</th>
                     <th className="px-4 py-3">Contact</th>
                     <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Action</th>
                     <th className="px-4 py-3 text-right">Action</th>
                   </tr>
                 </thead>
@@ -594,6 +615,7 @@ export default function AdminManagementPage() {
                     <th className="px-4 py-3">Role</th>
                     <th className="px-4 py-3">Company</th>
                     <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -608,10 +630,18 @@ export default function AdminManagementPage() {
                       </td>
                       <td className="px-4 py-3 text-slate-600">{companyById.get(Number(account.companyId))?.companyName || account.companyId || "-"}</td>
                       <td className="px-4 py-3"><StatusBadge status={account.status} /></td>
+                      <td className="px-4 py-3"><button type="button" onClick={() => { closeReset(); setResetAccount(account); }} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">Change password<span className="sr-only"> for {account.email}</span></button></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              {resetAccount && <form onSubmit={handlePasswordReset} className="space-y-3 border-t border-slate-200 p-5" aria-label="Change account password">
+                <h3 className="font-semibold text-slate-900">Change password for {resetAccount.email}</h3>
+                <p className="text-sm text-slate-600">Existing sessions for this account will be signed out. Use at least eight characters, including uppercase, lowercase, a number and one of @$!%*?&amp;.</p>
+                <label className="block text-sm font-medium text-slate-700">New password<input type="password" autoComplete="new-password" required value={resetPassword} onChange={event => setResetPassword(event.target.value)} className="mt-1 block w-full max-w-md rounded-lg border border-slate-300 px-3 py-2" /></label>
+                <label className="block text-sm font-medium text-slate-700">Confirm new password<input type="password" autoComplete="new-password" required value={confirmResetPassword} onChange={event => setConfirmResetPassword(event.target.value)} className="mt-1 block w-full max-w-md rounded-lg border border-slate-300 px-3 py-2" /></label>
+                <div className="flex gap-2"><button disabled={resetSaving} type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{resetSaving ? "Saving…" : "Update password"}</button><button disabled={resetSaving} type="button" onClick={closeReset} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button></div>
+              </form>}
             </DataPanel>
           </div>
         )}

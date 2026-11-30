@@ -41,6 +41,7 @@ export async function getAlarmData(params = {}) {
   try {
     return await apiFetch(ENDPOINTS.ALARM_DATA, {
       method: "GET",
+      signal: params.signal,
       query: {
         page: params.page,
         limit: params.limit,
@@ -54,6 +55,7 @@ export async function getAlarmData(params = {}) {
       },
     });
   } catch (error) {
+    if (error?.name === "AbortError") throw error;
     return {
       ...defaultAlarmResponse,
       message: error.message || defaultAlarmResponse.message,

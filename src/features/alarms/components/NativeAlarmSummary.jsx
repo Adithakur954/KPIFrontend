@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, AlertTriangle, Building2 } from "lucide-react";
 import { useAuth } from "@/shared/context/AuthContext";
-import { downloadNativeAlarmReport, fetchAlarmCompanies, fetchNativeAlarmSummary } from "../services/nativeAlarmService";
+import { downloadNativeAlarmReport, fetchAlarmCompanies, fetchNativeAlarmImports, fetchNativeAlarmObservations, fetchNativeAlarmSummary } from "../services/nativeAlarmService";
 import OperationalInputsPanel from "./OperationalInputsPanel";
 
 const inputClass = "w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
@@ -36,6 +36,35 @@ function SummaryTable({ groups, circle = false }) {
   </nav>}</>;
 }
 
+function SourceRecords({ company, sources }) {
+  const [run, setRun] = useState(String(sources[0]?.id || ""));
+  const [rows, setRows] = useState([]);
+  const [opened, setOpened] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [more, setMore] = useState(false);
+  const active = useRef(null);
+  useEffect(() => () => active.current?.abort(), []);
+  function changeRun(value) { active.current?.abort(); setRun(value); setRows([]); setOpened(false); setMore(false); setError(""); setLoading(false); }
+  async function load(afterId = 0) {
+    active.current?.abort();
+    const controller = new AbortController(); active.current = controller;
+    setLoading(true); setError("");
+    try {
+      const result = await fetchNativeAlarmObservations(company, run, afterId, controller.signal);
+      if (!controller.signal.aborted) { setRows(previous => afterId ? [...previous, ...result] : result); setMore(result.length === 100); setOpened(true); }
+    } catch (error) { if (!controller.signal.aborted) setError(error.message || "Source records could not be loaded."); }
+    finally { if (!controller.signal.aborted) setLoading(false); }
+  }
+  return <section aria-label="OSS source alarm records" className="rounded-xl border border-slate-200 bg-white p-4">
+    <h3 className="font-semibold text-slate-900">Source alarm records</h3>
+    <p className="mt-1 text-sm text-slate-600">These are source observations, not necessarily unique incidents. Source severity is separate from customer classification.</p>
+    <div className="mt-3 flex flex-wrap gap-2"><select aria-label="Source snapshot" className={inputClass} value={run} onChange={event => changeRun(event.target.value)}>{sources.map(source => <option key={source.id} value={source.id}>Import #{source.id} · {utc(source.snapshot_at)}</option>)}</select><button type="button" className={buttonClass} disabled={!run || loading} onClick={() => load()}>{loading ? "Loading…" : "View source records"}</button></div>
+    {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
+    {opened && <><p className="mt-2 text-sm text-slate-600">{rows.length} records loaded{more ? "; more available" : ""}.</p><div className="mt-2 overflow-x-auto"><table className="w-full min-w-[900px] text-left text-sm"><thead><tr>{["Source severity", "Circle", "Resource", "Alarm", "Details", "Raised", "Customer classification"].map(label => <th key={label} className="border-b px-2 py-2">{label}</th>)}</tr></thead><tbody>{rows.map(row => <tr key={row.id} className="border-b"><td className="px-2 py-2">{row.source_severity || "Not supplied"}</td><td className="px-2 py-2">{row.circle_name}</td><td className="px-2 py-2">{row.resource_name}</td><td className="px-2 py-2">{row.alarm_code} {row.alarm_text}</td><td className="px-2 py-2">{row.supplementary_information || "—"}</td><td className="px-2 py-2">{utc(row.raised_at)}</td><td className="px-2 py-2">{row.classification || "UNMAPPED"}</td></tr>)}</tbody></table></div>{more && <button type="button" className={`${buttonClass} mt-3`} disabled={loading} onClick={() => load(rows.at(-1).id)}>Load more</button>}</>}
+  </section>;
+}
+
 export default function NativeAlarmSummary() {
   const { user } = useAuth();
   const isSuperAdmin = String(user?.role || "").trim().toUpperCase() === "SUPER_ADMIN";
@@ -45,6 +74,7 @@ export default function NativeAlarmSummary() {
   const [companies, setCompanies] = useState([]);
   const [cutoff, setCutoff] = useState(initialCutoff);
   const [data, setData] = useState(null);
+  const [recentImport, setRecentImport] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [companyError, setCompanyError] = useState("");
@@ -66,13 +96,21 @@ export default function NativeAlarmSummary() {
     active.current?.abort();
     if (!company) { setData(null); setLoading(false); return; }
     const controller = new AbortController(); active.current = controller;
-    setData(null); setError(""); setExportError(""); setCircleId("");
+    setData(null); setRecentImport(null); setError(""); setExportError(""); setCircleId("");
     const date = new Date(cutoff);
     if (Number.isNaN(date.getTime())) { setError("Choose a valid report cutoff."); setLoading(false); return; }
     setLoading(true);
     try {
       const response = await fetchNativeAlarmSummary(company, date.toISOString(), controller.signal);
       if (!controller.signal.aborted) setData(response);
+      if (!response.sources?.length) {
+        try {
+          const imports = await fetchNativeAlarmImports(company, controller.signal);
+          if (!controller.signal.aborted) setRecentImport(imports[0] || null);
+        } catch (error) {
+          if (error?.name === "AbortError") throw error;
+        }
+      }
     } catch (error) {
       if (!controller.signal.aborted) setError(error.message || "Alarm summaries could not be loaded.");
     } finally {
@@ -116,9 +154,10 @@ export default function NativeAlarmSummary() {
     {loading && <div role="status" className="rounded-xl border border-slate-200 bg-white p-8 text-center text-slate-600">Loading source snapshots and summaries…</div>}
     {data && !summary && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Detailed summaries are unavailable. Please contact your administrator.</div>}
     {summary && <>
-      <div className="alarm-stat-grid grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[["Observed records", summary.observedRecords], ["Included by customer rules", summary.includedRecords], ["Known down sites", summary.knownDownSites], ["Unmapped catalogue", summary.unmappedCatalogue]].map(([label, value], index) => <div key={label} className="alarm-stat-card rounded-xl border border-slate-200 bg-white p-4" data-tone={["blue", "teal", "rose", "amber"][index]}><p className="text-xs font-semibold uppercase text-slate-500">{label}</p><p className="mt-2 text-2xl font-bold text-slate-950">{count(value)}</p><span className="alarm-stat-caption">{["Source observations", "Approved classification", "Mapped source evidence", "Needs classification"][index]}</span></div>)}</div>
+      <div className="alarm-stat-grid grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[["Observed records", summary.observedRecords], ["Included by customer rules", summary.includedRecords], ["Known down sites", summary.knownDownSites], ["Unmapped catalogue", summary.unmappedCatalogue]].map(([label, value], index) => <div key={label} className="alarm-stat-card rounded-xl border border-slate-200 bg-white p-4" data-tone={["blue", "teal", "rose", "amber"][index]}><p className="text-xs font-semibold uppercase text-slate-500">{label}</p><p className="mt-2 text-2xl font-bold text-slate-950">{data.sources?.length ? count(value) : "—"}</p><span className="alarm-stat-caption">{data.sources?.length ? ["Source observations", "Approved classification", "Mapped source evidence", "Needs classification"][index] : "No completed snapshot"}</span></div>)}</div>
       <OperationalInputsPanel key={`${company}-${data.asOf}`} company={company} asOf={data.asOf} state={data.operationalInputs} onSaved={load} />
-      {!data.sources?.length ? <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">No completed OSS snapshots are available at this cutoff. Source imports must complete before a report can be generated.</div> : <>
+      {!data.sources?.length ? <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">No completed OSS snapshots are available at this cutoff. Source imports must complete before a report can be generated.{recentImport && <p role="status" className="mt-2 font-semibold text-amber-800">Latest import #{recentImport.id}: {recentImport.status}. {recentImport.message || ""}</p>}</div> : <>
+        <SourceRecords key={`${company}-${data.asOf}-${data.sources.map(source => source.id).join('-')}`} company={company} sources={data.sources} />
         <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4">
           <label className="min-w-48 flex-1 space-y-2 text-sm font-medium text-slate-700"><span>Report scope</span><select className={inputClass} value={circleId} onChange={event => setCircleId(event.target.value)}><option value="">National — all circles</option>{circles.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
           {["xlsx", "pdf", "csv"].map(format => <button key={format} disabled={Boolean(exporting)} onClick={() => download(format)} className={buttonClass}><Download size={16} />{exporting === format ? "Preparing…" : format === "xlsx" ? "Excel report" : format.toUpperCase()}</button>)}

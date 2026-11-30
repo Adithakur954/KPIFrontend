@@ -28,3 +28,13 @@ export async function createUserAccount(payload) {
     };
   }
 }
+
+export async function resetUserPassword(id, password) {
+  try {
+    return await apiFetch(`users/${encodeURIComponent(id)}/reset-password`, {
+      method: "POST", body: { password }, authRequired: true,
+    });
+  } catch (error) {
+    return { success: false, message: error.message || "Password could not be updated." };
+  }
+}

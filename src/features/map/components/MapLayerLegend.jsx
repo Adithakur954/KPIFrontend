@@ -219,11 +219,11 @@ export default function MapLayerLegend({
           <div className="rounded-xl border border-purple-500/20 bg-purple-950/30 p-2.5">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-purple-400">
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Prediction Cells</span>
+              <span>Recommendation markers</span>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               {predictionItems.length === 0 ? (
-                <div className="col-span-2 text-xs font-semibold text-slate-400">No prediction markers</div>
+                <div className="col-span-2 text-xs font-semibold text-slate-400">No recommendation markers</div>
               ) : (
                 predictionItems.map(([label, key]) => (
                   <div key={key} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1">

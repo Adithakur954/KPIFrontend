@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { fetchUploads } from "@/features/uploads/services/uploadService";
+import { isKpiUpload, isAlarmUpload } from "@/features/uploads/uploadType.mjs";
 import {
   acknowledgeKpiAlarm,
   fetchKpiAlarms,
@@ -36,18 +37,6 @@ const statusClasses = {
   RESOLVED: "border-emerald-200 bg-emerald-50 text-emerald-700",
   IGNORED: "border-slate-200 bg-slate-50 text-slate-700",
 };
-
-function isKpiUpload(upload) {
-  return [upload?.remarks, upload?.fileName, upload?.originalName]
-    .filter(Boolean)
-    .some((value) => String(value).toLowerCase().includes("kpi"));
-}
-
-function isAlarmUpload(upload) {
-  return [upload?.remarks, upload?.fileName, upload?.originalName]
-    .filter(Boolean)
-    .some((value) => String(value).toLowerCase().includes("alarm"));
-}
 
 function number(value) {
   return Number(value || 0).toLocaleString();
@@ -101,6 +90,11 @@ export default function AlarmsPage() {
   const [search, setSearch] = useState("");
   const [uploadedSearch, setUploadedSearch] = useState("");
   const [uploadedQuery, setUploadedQuery] = useState("");
+  const [uploadedCircle, setUploadedCircle] = useState("");
+  const [uploadedStart, setUploadedStart] = useState("");
+  const [uploadedEnd, setUploadedEnd] = useState("");
+  const uploadedRequest = useRef(null);
+  const generatedRequest = useRef(null);
   const [selectedAlarm, setSelectedAlarm] = useState(null);
   const [message, setMessage] = useState("");
   const [uploadedMessage, setUploadedMessage] = useState("");
@@ -129,24 +123,27 @@ export default function AlarmsPage() {
     const rawAlarmUploads = rows.filter(isAlarmUpload);
     setUploads(kpiUploads);
     setAlarmUploads(rawAlarmUploads);
-    if (kpiUploads.length > 0) {
-      setSelectedFileId(current => current || String(kpiUploads[0].id));
-    }
+    setSelectedFileId(current => kpiUploads.some(item => String(item.id) === current) ? current : String(kpiUploads[0]?.id || ""));
+    setSelectedAlarmFileId(current => rawAlarmUploads.some(item => String(item.id) === current) ? current : String(rawAlarmUploads[0]?.id || ""));
     if (rawAlarmUploads.length > 0) {
-      setSelectedAlarmFileId(current => current || String(rawAlarmUploads[0].id));
       setViewMode(current => current === "generated" ? "uploaded" : current);
     }
   }, []);
 
   const loadAlarmData = useCallback(async () => {
     if (!selectedFileId) return;
+    generatedRequest.current?.abort();
+    const controller = new AbortController(); generatedRequest.current = controller;
+    setSummary(null); setAlarms([]); setTotal(0);
     setLoading(true);
     setMessage("");
     try {
       const [summaryResponse, listResponse] = await Promise.all([
-        fetchKpiAlarmSummary(selectedFileId),
-        fetchKpiAlarms({ fileId: selectedFileId, severity, status, page: 1, limit: 200 }),
+        fetchKpiAlarmSummary(selectedFileId, { signal: controller.signal }),
+        fetchKpiAlarms({ fileId: selectedFileId, severity, status, page: 1, limit: 200 }, { signal: controller.signal }),
       ]);
+
+      if (controller.signal.aborted) return;
 
       if (summaryResponse?.success) {
         setSummary(summaryResponse.data || null);
@@ -163,8 +160,10 @@ export default function AlarmsPage() {
         setTotal(0);
         setMessage(listResponse?.message || "Alarms could not be loaded.");
       }
+    } catch (error) {
+      if (error?.name !== "AbortError" && !controller.signal.aborted) setMessage("Alarms could not be loaded.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [selectedFileId, severity, status]);
 
@@ -182,16 +181,27 @@ export default function AlarmsPage() {
   };
 
   const loadUploadedAlarmData = useCallback(async () => {
+    uploadedRequest.current?.abort();
+    const controller = new AbortController();
+    uploadedRequest.current = controller;
+    setUploadedAlarms([]); setUploadedTotal(0);
+    if (!selectedAlarmFileId) { setLoadingUploaded(false); setUploadedMessage("Select an alarm upload to view its records."); return; }
+    if (uploadedStart && uploadedEnd && uploadedStart > uploadedEnd) { setLoadingUploaded(false); setUploadedMessage("Start date must be on or before end date."); return; }
     setLoadingUploaded(true);
     setUploadedMessage("");
     try {
       const response = await getAlarmData({
-        fileId: selectedAlarmFileId || undefined,
+        fileId: selectedAlarmFileId,
+        circle: uploadedCircle.trim() || undefined,
+        startDate: uploadedStart ? `${uploadedStart}T00:00:00` : undefined,
+        endDate: uploadedEnd ? `${uploadedEnd}T23:59:59.999999999` : undefined,
+        signal: controller.signal,
         severity: uploadedSeverity,
         search: uploadedQuery,
         page: 1,
         limit: 200,
       });
+      if (controller.signal.aborted) return;
       if (response?.success) {
         setUploadedAlarms(response.data || []);
         setUploadedTotal(response.pagination?.totalCount || 0);
@@ -200,10 +210,12 @@ export default function AlarmsPage() {
         setUploadedTotal(0);
         setUploadedMessage(response?.message || "Uploaded alarm data could not be loaded.");
       }
+    } catch (error) {
+      if (error?.name !== 'AbortError' && !controller.signal.aborted) setUploadedMessage("Uploaded alarm data could not be loaded.");
     } finally {
-      setLoadingUploaded(false);
+      if (!controller.signal.aborted) setLoadingUploaded(false);
     }
-  }, [selectedAlarmFileId, uploadedSeverity, uploadedQuery]);
+  }, [selectedAlarmFileId, uploadedSeverity, uploadedQuery, uploadedCircle, uploadedStart, uploadedEnd]);
 
   const applyUploadedSearch = () => {
     const query = uploadedSearch.trim();
@@ -214,9 +226,11 @@ export default function AlarmsPage() {
   useEffect(() => { void loadUploads(); }, [loadUploads]);
   useEffect(() => {
     if (viewMode === "generated" && selectedFileId) void loadAlarmData();
+    return () => generatedRequest.current?.abort();
   }, [viewMode, selectedFileId, loadAlarmData]);
   useEffect(() => {
     if (viewMode === "uploaded") void loadUploadedAlarmData();
+    return () => uploadedRequest.current?.abort();
   }, [viewMode, loadUploadedAlarmData]);
 
   const updateAlarmStatus = async (alarm, action) => {
@@ -307,6 +321,7 @@ export default function AlarmsPage() {
 
         {viewMode === "native" ? <Suspense fallback={<div role="status" className="p-6 text-slate-600">Loading alarm summaries…</div>}><NativeAlarmSummary /></Suspense> : viewMode === "uploaded" ? (
           <>
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">This list contains legacy alarm uploads. OSS snapshot imports belong to their selected company and appear in National &amp; Circle Summary after processing succeeds; they do not appear in this file selector. <button type="button" className="ml-1 font-bold underline" onClick={() => setViewMode("native")}>View OSS snapshots</button></div>
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="grid gap-4 lg:grid-cols-[1.4fr_0.7fr_1fr_auto]">
                 <div>
@@ -316,7 +331,7 @@ export default function AlarmsPage() {
                     onChange={(event) => setSelectedAlarmFileId(event.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
                   >
-                    <option value="">All alarm uploads</option>
+                    {!alarmUploads.length && <option value="">No alarm uploads</option>}
                     {alarmUploads.map((upload) => (
                       <option key={upload.id} value={upload.id}>
                         #{upload.id} - {upload.fileName || "Alarm upload"}
@@ -364,6 +379,12 @@ export default function AlarmsPage() {
                   </button>
                 </div>
               </div>
+              <div className="mt-4 grid gap-4 md:grid-cols-3">
+                <label className="text-sm font-medium text-slate-700">Circle / area<input aria-label="Circle or area" value={uploadedCircle} onChange={event => setUploadedCircle(event.target.value)} placeholder="All circles" className="mt-2 w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
+                <label className="text-sm font-medium text-slate-700">From date<input aria-label="Alarm from date" type="date" value={uploadedStart} onChange={event => setUploadedStart(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
+                <label className="text-sm font-medium text-slate-700">To date<input aria-label="Alarm to date" type="date" value={uploadedEnd} onChange={event => setUploadedEnd(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">Date filters use the alarm timestamps stored for this upload. Area matches the stored circle fields. Unavailable details or times were not supplied in the saved source and cannot be calculated.</p>
               {uploadedMessage && (
                 <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm font-medium text-blue-700">
                   {uploadedMessage}

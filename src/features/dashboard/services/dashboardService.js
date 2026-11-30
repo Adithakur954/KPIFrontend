@@ -1,12 +1,13 @@
 import { apiFetch, API_BASE_URL } from "@/shared/api/apiClient";
 
-async function getRequest(endpoint, fileId, companyId) {
+async function getRequest(endpoint, fileId, companyId, { authRequired = false } = {}) {
   try {
     const query = {};
     if (fileId) query.fileId = fileId;
     if (companyId) query.companyId = companyId;
     return await apiFetch(endpoint, {
       method: "GET",
+      authRequired,
       query: Object.keys(query).length > 0 ? query : undefined,
     });
   } catch (error) {
@@ -48,7 +49,7 @@ export async function getBandsData(fileId) {
 }
 
 export async function getThresholdSetting(fileId) {
-  return getRequest("setting/getsettings", fileId);
+  return getRequest("setting/getsettings", fileId, undefined, { authRequired: true });
 }
 
 export async function postThresholdSetting(body, fileId) {
@@ -63,7 +64,7 @@ export async function postThresholdSetting(body, fileId) {
       fileId,
       message: error?.message,
     });
-    return null;
+    return { success: false, message: error?.message || "Threshold update failed." };
   }
 }
 

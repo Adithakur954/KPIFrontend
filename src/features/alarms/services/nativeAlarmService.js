@@ -7,6 +7,16 @@ export async function fetchNativeAlarmSummary(company, asOf, signal) {
   return response.data;
 }
 
+export async function fetchNativeAlarmImports(company, signal) {
+  const response = await apiFetch(`${workflow(company)}/imports`, { query: { limit: 10 }, authRequired: true, signal });
+  return Array.isArray(response.data) ? response.data : [];
+}
+
+export async function fetchNativeAlarmObservations(company, run, afterId, signal) {
+  const response = await apiFetch(`${workflow(company)}/imports/${encodeURIComponent(run)}/observations`, { query: { afterId, limit: 100 }, authRequired: true, signal });
+  return Array.isArray(response.data) ? response.data : [];
+}
+
 export async function fetchAlarmCompanies(signal) {
   const response = await apiFetch("api/v1/companies", { authRequired: true, signal });
   return response.data || [];

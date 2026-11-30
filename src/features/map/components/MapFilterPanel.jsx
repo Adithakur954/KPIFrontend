@@ -41,6 +41,10 @@ export default function MapFilterPanel({
   lbPredictionControlProps,
   showAlarms,
   onToggleAlarms,
+  alarmUploads,
+  selectedAlarmUploadId,
+  onAlarmUploadChange,
+  uploadedAlarmStatus,
   showTechHandovers,
   onToggleTechHandovers,
   showBandHandovers,
@@ -227,7 +231,7 @@ export default function MapFilterPanel({
           <ToggleSwitch
             enabled={showPredictions}
             onChange={onTogglePredictions}
-            label={showPredictions ? "Predictions ON" : "Predictions OFF"}
+            label={showPredictions ? "Recommendations ON" : "Recommendations OFF"}
             description="Recommendations"
             activeColor="bg-purple-500"
             Icon={Sparkles}
@@ -249,6 +253,13 @@ export default function MapFilterPanel({
             activeColor="bg-red-500"
             Icon={AlertTriangle}
           />
+          {showAlarms && <div className="space-y-2 rounded-xl border border-slate-700 p-3 text-xs text-slate-300">
+            <label htmlFor="map-alarm-upload" className="font-bold">Alarm source</label>
+            <select id="map-alarm-upload" value={selectedAlarmUploadId} onChange={event => onAlarmUploadChange(event.target.value)} className="w-full rounded-lg border border-slate-600 bg-slate-950 p-2 text-white">
+              <option value="">KPI-generated alarms</option>{alarmUploads.map(upload => <option key={upload.id} value={upload.id}>#{upload.id} - {upload.fileName}</option>)}
+            </select>
+            <p>{selectedAlarmUploadId ? uploadedAlarmStatus : "Open KPI-generated alarms for the selected KPI file."}</p>
+          </div>}
 
           <ToggleSwitch
             enabled={showPciCollision}

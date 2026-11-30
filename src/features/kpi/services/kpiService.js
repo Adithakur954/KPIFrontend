@@ -1,4 +1,5 @@
 import { apiFetch, API_BASE_URL } from "@/shared/api/apiClient";
+import { isKpiUpload } from "@/features/uploads/uploadType.mjs";
 
 async function getKpiData(endpoint, fileId) {
   try {
@@ -92,11 +93,7 @@ export async function fetchKpiUploadHistory(companyId) {
     });
     const uploads = Array.isArray(response?.data) ? response.data : [];
 
-    const kpiUploads = uploads.filter((upload) =>
-      [upload?.remarks, upload?.fileName, upload?.originalName]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes("kpi")),
-    );
+    const kpiUploads = uploads.filter(isKpiUpload);
 
     return {
       success: true,

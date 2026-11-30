@@ -9,6 +9,7 @@ import {
   Search,
 } from "lucide-react";
 import { fetchUploads } from "@/features/uploads/services/uploadService";
+import { isKpiUpload } from "@/features/uploads/uploadType.mjs";
 import {
   fetchDynamicMetrics,
   fetchValidationReport,
@@ -24,12 +25,6 @@ const severityClasses = {
   WARNING: "bg-blue-50 text-blue-700 border-blue-200",
   NORMAL: "bg-emerald-50 text-emerald-700 border-emerald-200",
 };
-function isKpiUpload(upload) {
-  return [upload?.remarks, upload?.fileName, upload?.originalName]
-    .filter(Boolean)
-    .some((value) => String(value).toLowerCase().includes("kpi"));
-}
-
 function number(value) {
   return Number(value || 0).toLocaleString();
 }

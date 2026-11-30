@@ -1,6 +1,9 @@
 import MapSummaryCards from "@/features/map/components/MapSummaryCards";
+import DOMPurify from "dompurify";
 import PredictionEvidencePanel from "@/features/map/components/PredictionEvidencePanel";
-import { findPredictionSite } from "@/features/map/utils/predictionDisplay.mjs";
+import { findPredictionSite, findWorstCellLocation, lbScreeningEvidence, predictionOriginNotice } from "@/features/map/utils/predictionDisplay.mjs";
+import { captureAnalysisConfig, analysisInputsChanged } from "@/features/map/utils/analysisRunConfig.mjs";
+import { matchUploadedAlarm } from "@/features/map/utils/uploadedAlarmMatch.mjs";
 import "@/styles/map-workspace.css";
 import React, { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import { GoogleMap, useJsApiLoader } from "@react-google-maps/api";
@@ -13,15 +16,18 @@ import MapKpiSelector from "@/features/map/components/MapKpiSelector";
 import MapLayerLegend from "@/features/map/components/MapLayerLegend";
 import MapSiteLegend from "@/features/map/components/MapSiteLegend";
 import { fetchUploads } from "@/features/uploads/services/uploadService";
+import { isKpiUpload, isSiteUpload, isAlarmUpload } from "@/features/uploads/uploadType.mjs";
 import { fetchDynamicMetrics, fetchWorstCells } from "@/features/validation_report/services/validationReportService";
 import {
   fetchSiteDetails,
   fetchSiteIntelligence,
   fetchSitePredictionRecommendations,
+  fetchPredictionReadiness,
+  previewTaInput,
   fetchSiteSummary,
   runLbWcfPrediction,
 } from "@/features/sites/services/siteAnalyticsService";
-import { fetchKpiAlarms, fetchKpiAlarmSummary } from "@/features/alarms/services/alarmsService";
+import { fetchKpiAlarms, fetchKpiAlarmSummary, getAlarmData } from "@/features/alarms/services/alarmsService";
 import {
   Radio,
   MapPin,
@@ -116,7 +122,7 @@ const analyticsTabs = [
   { value: "overview", label: "Overview" },
   { value: "clusters", label: "Clusterization" },
   { value: "handover", label: "Handover" },
-  { value: "predictions", label: "Prediction" },
+  { value: "predictions", label: "Recommendations" },
   { value: "worstCells", label: "Worst Cells" },
   { value: "alarms", label: "Alarm Cells" },
 ];
@@ -130,72 +136,9 @@ const severityMarkerColors = {
   NORMAL: "#16A34A",
 };
 
-const sampleSiteMapKpiMetrics = [
-  { key: "prbdlutilization", label: "PRB DL Utilization %", count: 30 },
-  { key: "userdlavergthpmbps", label: "User DL Averg THP Mbps", count: 30 },
-  { key: "totaltrafficmb", label: "Total Traffic(MB)", count: 30 },
-  { key: "totaltrafficgb", label: "Total Traffic(GB)", count: 30 },
-  { key: "avgnumberofrrcusers", label: "Avg number of RRC users", count: 30 },
-  { key: "interfreqhosr", label: "Inter freq HOSR%", count: 30 },
-  { key: "rrcsr", label: "RRC SR%", count: 30 },
-  { key: "cqiavg", label: "CQI Avg", count: 30 },
-  { key: "cellavailability", label: "Cell Availability %", count: 30 },
-];
-
-const sampleSiteMapKpiRows = [
-  ["ST001A1", "Vaibhav Khand Hub", "LTE 1800 B3", 18500, 18.07, 82, 7.5, 146, 92.5, 97.1, 8.4, 99.2],
-  ["ST001B1", "Vaibhav Khand Hub", "LTE 1800 B3", 7600, 7.42, 48, 24.8, 62, 98.4, 99.2, 12.8, 99.9],
-  ["ST001C1", "Vaibhav Khand Hub", "LTE 2300 B40", 14200, 13.87, 74, 10.2, 121, 94.0, 97.8, 9.1, 99.5],
-  ["ST002A1", "Indirapuram Mall Site", "LTE 900 B8", 9600, 9.38, 61, 16.4, 84, 96.0, 98.9, 11.2, 99.7],
-  ["ST002B1", "Indirapuram Mall Site", "LTE 1800 B3", 21000, 20.51, 89, 5.9, 178, 90.8, 96.2, 7.6, 98.8],
-  ["ST002C1", "Indirapuram Mall Site", "NR 3500 N78", 11800, 11.52, 55, 28.5, 69, 98.7, 99.1, 13.4, 99.9],
-  ["ST003A1", "Shipra Riviera", "LTE 2300 B40", 17200, 16.8, 84, 6.8, 151, 93.2, 97.0, 8.0, 99.1],
-  ["ST003B1", "Shipra Riviera", "LTE 2300 B40", 6900, 6.74, 43, 26.1, 58, 99.0, 99.5, 13.1, 99.9],
-  ["ST003C1", "Shipra Riviera", "LTE 2300 B40", 15400, 15.04, 79, 8.6, 132, 94.7, 97.6, 8.7, 99.3],
-  ["ST004A1", "Nyay Khand Sector Site", "LTE 700 B28", 6200, 6.05, 40, 29.9, 45, 99.2, 99.4, 13.9, 99.9],
-  ["ST004B1", "Nyay Khand Sector Site", "LTE 1800 B3", 18800, 18.36, 86, 7.1, 158, 91.9, 96.8, 7.9, 98.9],
-  ["ST004C1", "Nyay Khand Sector Site", "LTE 2100 B1", 12600, 12.3, 66, 14.2, 104, 97.3, 98.8, 11.5, 99.6],
-  ["ST005A1", "Ahinsa Khand Tower", "LTE 900 B8", 8200, 8.01, 58, 18.6, 72, 97.8, 99.0, 11.9, 99.8],
-  ["ST005B1", "Ahinsa Khand Tower", "LTE 1800 B3", 19700, 19.24, 91, 4.8, 184, 89.5, 95.9, 7.1, 98.5],
-  ["ST005C1", "Ahinsa Khand Tower", "NR 3500 N78", 13200, 12.89, 63, 22.7, 96, 97.6, 99.0, 12.5, 99.7],
-  ["ST006A1", "Niti Khand Micro", "LTE 1800 B3", 11400, 11.13, 72, 11.9, 109, 95.4, 98.0, 9.8, 99.3],
-  ["ST006B1", "Niti Khand Micro", "LTE 1800 B3", 15100, 14.75, 83, 6.2, 140, 92.1, 96.7, 7.8, 98.7],
-  ["ST006C1", "Niti Khand Micro", "LTE 1800 B3", 6700, 6.54, 46, 25.2, 54, 98.9, 99.2, 13.0, 99.9],
-  ["ST007A1", "Orange County Roof", "LTE 2300 B40", 16100, 15.72, 81, 7.9, 136, 93.5, 97.4, 8.6, 99.0],
-  ["ST007B1", "Orange County Roof", "NR 3500 N78", 12800, 12.5, 69, 19.4, 101, 97.0, 98.6, 11.7, 99.6],
-  ["ST007C1", "Orange County Roof", "NR 3500 N78", 21400, 20.9, 93, 4.2, 196, 88.8, 95.5, 6.9, 98.2],
-  ["ST008A1", "Gaur Green Avenue", "LTE 700 B28", 5800, 5.66, 39, 30.5, 41, 99.4, 99.5, 14.1, 99.9],
-  ["ST008B1", "Gaur Green Avenue", "LTE 900 B8", 9200, 8.98, 57, 17.8, 76, 97.9, 99.0, 12.0, 99.8],
-  ["ST008C1", "Gaur Green Avenue", "LTE 1800 B3", 17600, 17.19, 85, 7.3, 148, 91.8, 96.6, 7.7, 98.8],
-  ["ST009A1", "Windsor Park Site", "UMTS 2100", 5200, 5.08, 36, 31.2, 37, 99.0, 99.3, 13.8, 99.7],
-  ["ST009B1", "Windsor Park Site", "LTE 1800 B3", 20500, 20.02, 90, 5.5, 181, 90.1, 96.0, 7.3, 98.4],
-  ["ST009C1", "Windsor Park Site", "LTE 2300 B40", 13800, 13.48, 68, 13.6, 111, 96.6, 98.5, 10.9, 99.5],
-  ["ST010A1", "Jaipuria Mall Rooftop", "LTE 1800 B3", 19200, 18.75, 88, 6.0, 169, 90.5, 96.3, 7.4, 98.6],
-  ["ST010B1", "Jaipuria Mall Rooftop", "LTE 2300 B40", 15100, 14.75, 76, 10.8, 128, 95.1, 98.0, 9.5, 99.4],
-  ["ST010C1", "Jaipuria Mall Rooftop", "NR 3500 N78", 22600, 22.07, 94, 3.9, 205, 88.2, 95.1, 6.5, 98.0],
-].map(([cellName, site, band, totaltrafficmb, totaltrafficgb, prbdlutilization, userdlavergthpmbps, avgnumberofrrcusers, interfreqhosr, rrcsr, cqiavg, cellavailability]) => ({
-  cellName,
-  cell: cellName,
-  site,
-  band,
-  totaltrafficmb,
-  totaltrafficgb,
-  prbdlutilization,
-  userdlavergthpmbps,
-  avgnumberofrrcusers,
-  interfreqhosr,
-  rrcsr,
-  cqiavg,
-  cellavailability,
-}));
-
-const lowerMetricIsWorse = new Set([
-  "userdlavergthpmbps",
-  "interfreqhosr",
-  "rrcsr",
-  "cqiavg",
-  "cellavailability",
-]);
+function setSafeMapContent(infoWindow, html) {
+  infoWindow.setContent(DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "iframe", "form", "style", "svg", "math"] }));
+}
 
 function asArray(value) {
   return Array.isArray(value) ? value : EMPTY_MAP_ROWS;
@@ -410,7 +353,7 @@ function predictionMapPriority(item) {
 function lbRowsToMapPredictions(rows, fileId) {
   return asArray(rows).reduce((items, row) => {
     const cellName = row.Cell || row.cellName || row.Cell_Name || "";
-    const site = row.Site || row.site || baseCellKey(cellName);
+    const site = row.Site || row.site || "";
     const recs = [...toRecommendationList(row.ML_Recommendations), ...toRecommendationList(row.Recommendations)];
     const unbalanced = String(row.Band_Unbalanced || "").toLowerCase().includes("not");
     if (!unbalanced && recs.length === 0) {
@@ -427,7 +370,7 @@ function lbRowsToMapPredictions(rows, fileId) {
       siteName: site,
       cellName,
       band: row.Band || row.band || "",
-      technology: row.Tech || row.technology || "LTE",
+      technology: row.Tech || row.technology || "",
       sector: row.Sector_x || row.Sector || "",
       actionCode: classified.actionCode,
       action: recs.length
@@ -457,8 +400,7 @@ function lbRowsToMapPredictions(rows, fileId) {
         row.Band_Unbalanced ? `Balance: ${row.Band_Unbalanced}` : "",
         classified.actionCode ? `Type: ${String(classified.actionCode).replaceAll("_", " ")}` : "",
         row.ML_Probability != null ? `Model score ${Number(row.ML_Probability).toFixed(2)} (not validated as probability)` : "",
-        row.DL_throughput != null ? `DL throughput ${Number(row.DL_throughput).toFixed(2)}` : "",
-        row["PRB DL Utilization %"] != null ? `PRB ${Number(row["PRB DL Utilization %"]).toFixed(2)}%` : "",
+        ...lbScreeningEvidence(row),
       ].filter(Boolean),
       rank: items.length + 1,
     });
@@ -549,245 +491,6 @@ function metricKey(metric) {
 function metricLabel(metric) {
   if (typeof metric === "string") return metric;
   return metric?.label || metric?.name || metric?.key || metric?.metricKey || "";
-}
-
-function isSampleSiteMapKpiUpload(upload) {
-  return normalizeKey(upload?.fileName || upload?.filename).includes("kpiforsitemapsamplemultiband");
-}
-
-function buildSampleWorstCells(metric, limit = 25) {
-  const key = normalizeKey(metric);
-  const metricMeta = sampleSiteMapKpiMetrics.find((item) => normalizeKey(item.key) === key || normalizeKey(item.label) === key);
-  const metricName = metricMeta?.label || metric || "Selected KPI";
-  const metricKeyName = metricMeta?.key || key;
-
-  return [...sampleSiteMapKpiRows]
-    .filter((row) => Number.isFinite(Number(row[metricKeyName])))
-    .sort((left, right) => {
-      const leftValue = Number(left[metricKeyName]);
-      const rightValue = Number(right[metricKeyName]);
-      return lowerMetricIsWorse.has(metricKeyName) ? leftValue - rightValue : rightValue - leftValue;
-    })
-    .slice(0, limit)
-    .map((row, index) => {
-      const value = Number(row[metricKeyName]);
-      const severity = index < 5 ? "CRITICAL" : index < 12 ? "MAJOR" : "MINOR";
-      return {
-        ...row,
-        rank: index + 1,
-        metric: metricName,
-        metricName,
-        value,
-        averageValue: Number.isFinite(value) ? Number(value.toFixed(2)) : value,
-        severity,
-        source: "sample-kpi",
-      };
-    });
-}
-
-function percentile(values, quantile) {
-  const sorted = values.map(Number).filter(Number.isFinite).sort((left, right) => left - right);
-  if (sorted.length === 0) return 0;
-  const bounded = Math.max(0, Math.min(1, Number(quantile || 0)));
-  const index = (sorted.length - 1) * bounded;
-  const lower = Math.floor(index);
-  const upper = Math.ceil(index);
-  if (lower === upper) return sorted[lower];
-  return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
-}
-
-function buildSampleLbPredictions({ fileId, method, mlMode, quantile, limit = 60 }) {
-  const selectedMethod = String(method || "both").toLowerCase();
-  const selectedMode = Number(mlMode || 3);
-  const dlThreshold = percentile(sampleSiteMapKpiRows.map((row) => row.userdlavergthpmbps), Number(quantile ?? 0.1));
-  const prbHighThreshold = percentile(sampleSiteMapKpiRows.map((row) => row.prbdlutilization), 0.75);
-  const trafficHighThreshold = percentile(sampleSiteMapKpiRows.map((row) => row.totaltrafficmb), 0.75);
-  const userHighThreshold = percentile(sampleSiteMapKpiRows.map((row) => row.avgnumberofrrcusers), 0.75);
-  const dlMedian = percentile(sampleSiteMapKpiRows.map((row) => row.userdlavergthpmbps), 0.5);
-  const candidates = [];
-
-  const addCandidate = (row, { actionCode, action, reason, score, source, metricName, metricValue }) => {
-    candidates.push({
-      ...row,
-      fileId,
-      siteName: row.site,
-      targetCell: row.cellName,
-      actionCode,
-      action,
-      reason,
-      metric: metricName,
-      metricName,
-      value: metricValue,
-      averageValue: Number(metricValue.toFixed(2)),
-      score,
-      severity: score >= 90 ? "CRITICAL" : score >= 75 ? "MAJOR" : "MINOR",
-      balanceStatus: "Not Balanced",
-      bandUnbalanced: "Not Balanced",
-      source,
-      evidence: [
-        `${metricName}: ${metricValue.toFixed(2)}`,
-        `Rule DL threshold: ${dlThreshold.toFixed(2)}`,
-        `PRB high threshold: ${prbHighThreshold.toFixed(2)}`,
-        `Traffic high threshold: ${trafficHighThreshold.toFixed(0)} MB`,
-      ],
-    });
-  };
-
-  if (selectedMethod === "rule-based" || selectedMethod === "rule" || selectedMethod === "both") {
-    sampleSiteMapKpiRows.forEach((row) => {
-      const dl = Number(row.userdlavergthpmbps);
-      if (Number.isFinite(dl) && dl <= dlThreshold) {
-        addCandidate(
-          row,
-          {
-            actionCode: "COVERAGE_CHECK",
-            action: "Check coverage, overshooting, antenna tilt, and neighbor mobility around this low-throughput cell.",
-            reason: `Rule-based prediction: DL throughput is below the selected ${Number(quantile ?? 0.1) * 100}% quantile, so this cell is Not Balanced.`,
-            score: Math.round(100 - (dl / Math.max(dlThreshold, 1)) * 20),
-            source: "sample-rule-coverage",
-            metricName: "User DL Averg THP Mbps",
-            metricValue: dl,
-          }
-        );
-      }
-    });
-  }
-
-  if (selectedMethod === "ml-based" || selectedMethod === "ml" || selectedMethod === "both") {
-    sampleSiteMapKpiRows.forEach((row) => {
-      const dl = Number(row.userdlavergthpmbps);
-      const prb = Number(row.prbdlutilization);
-      const traffic = Number(row.totaltrafficmb);
-      const users = Number(row.avgnumberofrrcusers);
-      const hosr = Number(row.interfreqhosr);
-      const rrc = Number(row.rrcsr);
-      const cqi = Number(row.cqiavg);
-      const availability = Number(row.cellavailability);
-      const dlProblem = [1, 3].includes(selectedMode) && Number.isFinite(dl) && dl < dlMedian;
-      const prbProblem = [2, 3].includes(selectedMode) && Number.isFinite(prb) && prb >= prbHighThreshold;
-      const capacityProblem =
-        Number.isFinite(traffic) && traffic >= trafficHighThreshold &&
-        Number.isFinite(users) && users >= userHighThreshold;
-      const qualityProblem =
-        (Number.isFinite(hosr) && hosr < 95) ||
-        (Number.isFinite(rrc) && rrc < 98) ||
-        (Number.isFinite(availability) && availability < 99);
-      const coverageProblem = Number.isFinite(cqi) && cqi < 9;
-
-      if (prbProblem) {
-        addCandidate(row, {
-          actionCode: "LOAD_BALANCE",
-          action: "Review load balancing thresholds, target-layer offload, and PRB pressure.",
-          reason: "ML-style prediction: PRB utilization is in the high-load group, so this cell is Not Balanced.",
-          score: Math.round(prb),
-          source: "sample-ml-load-balance",
-          metricName: "PRB DL Utilization %",
-          metricValue: prb,
-        });
-      }
-
-      if (capacityProblem) {
-        addCandidate(row, {
-          actionCode: "CAPACITY_REVIEW",
-          action: "Review capacity expansion, carrier/layer split, traffic growth, and connected user load.",
-          reason: "ML-style prediction: traffic and connected users are both in the high-capacity group.",
-          score: Math.round(Math.min(99, 70 + ((traffic / Math.max(trafficHighThreshold, 1)) * 15) + ((users / Math.max(userHighThreshold, 1)) * 10))),
-          source: "sample-ml-capacity",
-          metricName: "Total Traffic(MB)",
-          metricValue: traffic,
-        });
-      }
-
-      if (qualityProblem) {
-        const worstQuality = [
-          { name: "Inter freq HOSR%", value: hosr, score: Number.isFinite(hosr) ? 100 - hosr : 0 },
-          { name: "RRC SR%", value: rrc, score: Number.isFinite(rrc) ? 100 - rrc : 0 },
-          { name: "Cell Availability %", value: availability, score: Number.isFinite(availability) ? 100 - availability : 0 },
-        ].sort((left, right) => right.score - left.score)[0];
-        addCandidate(row, {
-          actionCode: "QUALITY_CHECK",
-          action: "Investigate retainability, accessibility, handover quality, and open alarms for this cell.",
-          reason: "ML-style prediction: quality KPI is below target, so service quality needs review.",
-          score: Math.round(75 + Math.min(20, worstQuality.score * 6)),
-          source: "sample-ml-quality",
-          metricName: worstQuality.name,
-          metricValue: worstQuality.value,
-        });
-      }
-
-      if (coverageProblem || dlProblem) {
-        const metricValue = coverageProblem ? cqi : dl;
-        addCandidate(row, {
-          actionCode: "COVERAGE_CHECK",
-          action: "Check coverage footprint, antenna tilt, overshooting, and neighbor relation behavior.",
-          reason: coverageProblem
-            ? "ML-style prediction: CQI is weak, so this cell needs coverage/radio quality review."
-            : "ML-style prediction: DL throughput is in the low-throughput group for the selected mode.",
-          score: coverageProblem ? Math.round(100 - cqi * 4) : Math.round(100 - (dl / Math.max(dlMedian, 1)) * 30),
-          source: "sample-ml-coverage",
-          metricName: coverageProblem ? "CQI Avg" : "User DL Averg THP Mbps",
-          metricValue,
-        });
-      }
-    });
-  }
-
-  return candidates
-    .sort((left, right) => {
-      const actionPriority = { LOAD_BALANCE: 4, QUALITY_CHECK: 3, CAPACITY_REVIEW: 2, COVERAGE_CHECK: 1 };
-      const scoreDiff = Number(right.score || 0) - Number(left.score || 0);
-      if (scoreDiff !== 0) return scoreDiff;
-      return (actionPriority[right.actionCode] || 0) - (actionPriority[left.actionCode] || 0);
-    })
-    .slice(0, limit)
-    .map((row, index) => ({ ...row, rank: index + 1 }));
-}
-
-function buildSampleLbResult(rows, method) {
-  const unbalancedCells = new Set(rows.map((row) => row.cellName || row.cell).filter(Boolean));
-  return {
-    records: rows,
-    summary: {
-      rows: sampleSiteMapKpiRows.length,
-      unbalanced_count: unbalancedCells.size,
-      balanced_count: Math.max(0, sampleSiteMapKpiRows.length - unbalancedCells.size),
-      method,
-      warnings: ["Using bundled sample KPI rows. Re-upload as KPI Data to run backend Python LB/WCF on uploaded records."],
-    },
-  };
-}
-
-function isKpiUpload(upload) {
-  const explicitType = String(upload?.uploadType || upload?.type || upload?.category || upload?.fileType || "").toLowerCase();
-  const remarks = String(upload?.remarks || upload?.description || "").toLowerCase();
-  const fileName = String(upload?.fileName || upload?.filename || "").toLowerCase();
-  const typedText = `${explicitType} ${remarks}`;
-  const hasToken = (text, token) => String(text || "").split(/[^a-z0-9]+/i).includes(token);
-  const hasAnyToken = (text, tokens) => tokens.some((token) => hasToken(text, token));
-  const nonKpiTokens = ["alarm", "counter", "dump", "group"];
-
-  if (hasAnyToken(typedText, nonKpiTokens)) {
-    return false;
-  }
-  if (hasToken(typedText, "kpi")) {
-    return true;
-  }
-
-  return hasToken(fileName, "kpi") && !hasAnyToken(fileName, nonKpiTokens);
-}
-
-function isSiteUpload(upload) {
-  const explicitType = String(upload?.uploadType || upload?.type || upload?.category || upload?.fileType || "").toLowerCase();
-  const remarks = String(upload?.remarks || upload?.description || "").toLowerCase();
-  const fileName = String(upload?.fileName || upload?.filename || "").toLowerCase();
-  const typedText = `${explicitType} ${remarks}`;
-  const hasToken = (text, token) => String(text || "").split(/[^a-z0-9]+/i).includes(token);
-  const hasKpiToken = hasToken(typedText, "kpi") || hasToken(fileName, "kpi");
-
-  if (hasKpiToken) return false;
-  if (hasToken(typedText, "site")) return true;
-  if (hasToken(fileName, "site")) return true;
-  return false;
 }
 
 function buildMissingKpiRowsMessage(fileId, upload) {
@@ -1144,15 +847,25 @@ export default function MapPage() {
   const [, setPredictionSummary] = useState(null);
   const [predictions, setPredictions] = useState([]);
   const [predictionMeta, setPredictionMeta] = useState({ truncated: false, error: "" });
+  const [predictionReadiness, setPredictionReadiness] = useState(null);
+  const [loadingMorePredictions, setLoadingMorePredictions] = useState(false);
   const [lbTaFile, setLbTaFile] = useState(null);
+  const [taPreview, setTaPreview] = useState(null);
+  const [taPreviewLoading, setTaPreviewLoading] = useState(false);
+  const taPreviewControllerRef = useRef(null);
   const [lbMethod, setLbMethod] = useState("both");
   const [lbMlMode, setLbMlMode] = useState("3");
   const [lbQuantile, setLbQuantile] = useState("0.1");
   const [lbLoading, setLbLoading] = useState(false);
   const [lbResult, setLbResult] = useState(null);
+  const [lbRunConfig, setLbRunConfig] = useState(null);
   const [lbMessage, setLbMessage] = useState("");
   const [alarmSummary, setAlarmSummary] = useState(null);
   const [alarms, setAlarms] = useState([]);
+  const [mapAlarmUploads, setMapAlarmUploads] = useState([]);
+  const [selectedAlarmUploadId, setSelectedAlarmUploadId] = useState("");
+  const [uploadedMapAlarms, setUploadedMapAlarms] = useState([]);
+  const [uploadedAlarmStatus, setUploadedAlarmStatus] = useState("");
   const [loadingSiteAnalytics, setLoadingSiteAnalytics] = useState(false);
   const [siteAnalyticsMessage, setSiteAnalyticsMessage] = useState("");
   const [map, setMap] = useState(null);
@@ -1289,6 +1002,7 @@ export default function MapPage() {
     setPredictions([]);
     setPredictionSummary(null);
     setLbResult(null);
+    setLbRunConfig(null);
     setLbMessage("");
     setAlarms([]);
     setAlarmSummary(null);
@@ -1390,6 +1104,7 @@ export default function MapPage() {
       const mapSiteUploads = items.filter(isSiteUpload);
       setUploads(kpiUploads);
       setSiteUploads(mapSiteUploads);
+      setMapAlarmUploads(items.filter(isAlarmUpload));
       setSelectedFileId(current => kpiUploads.some(upload => String(upload.id) === current) ? current : String(kpiUploads[0]?.id || ""));
       setSelectedSiteFileId(current => mapSiteUploads.some(upload => String(upload.id) === current) ? current : String(mapSiteUploads[0]?.id || ""));
     };
@@ -1397,6 +1112,22 @@ export default function MapPage() {
       .finally(() => { if (!controller.signal.aborted) setUploadsLoading(false); });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setUploadedMapAlarms([]); setUploadedAlarmStatus("");
+    if (!selectedAlarmUploadId || !showAlarms) return () => controller.abort();
+    setUploadedAlarmStatus("Loading the selected alarm upload…");
+    getAlarmData({ fileId: selectedAlarmUploadId, page: 1, limit: 500, signal: controller.signal }).then(response => {
+      if (controller.signal.aborted) return;
+      if (!response?.success) { setUploadedAlarmStatus(response?.message || "Alarm upload could not be loaded."); return; }
+      const rows = asArray(response.data);
+      setUploadedMapAlarms(rows);
+      const total = Number(response.pagination?.totalCount ?? rows.length);
+      setUploadedAlarmStatus(`${rows.length} of ${total} source rows loaded${total > rows.length ? "; remaining rows are not mapped" : ""}. Exact site or cell matches only; source status is not verified.`);
+    }).catch(error => { if (error?.name !== "AbortError" && !controller.signal.aborted) setUploadedAlarmStatus("Alarm upload could not be loaded."); });
+    return () => controller.abort();
+  }, [selectedAlarmUploadId, showAlarms]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1427,9 +1158,7 @@ export default function MapPage() {
         ? (Array.isArray(response.metrics) ? response.metrics : response.data?.metrics || [])
         : [])
         .filter((metric) => metricKey(metric));
-      const selectedUpload = uploads.find((upload) => String(upload.id) === String(selectedFileId));
-      const fallbackMetrics = isSampleSiteMapKpiUpload(selectedUpload) ? sampleSiteMapKpiMetrics : [];
-      const nextMetrics = metricItems.length > 0 ? metricItems : fallbackMetrics;
+      const nextMetrics = metricItems;
       setMetrics(nextMetrics);
       setSelectedMetric(metricKey(nextMetrics[0]) || "");
       setLoadingMetrics(false);
@@ -1494,7 +1223,7 @@ export default function MapPage() {
       const response = await fetchSitePredictionRecommendations({ fileId: selectedFileId, limit: 200, signal: controller.signal });
       if (controller.signal.aborted || generation !== predictionGenerationRef.current) return;
       const items = response?.success ? asArray(response.data?.data) : [];
-      setPredictionMeta({ truncated: Boolean(response?.data?.truncated), error: response?.success ? "" : (response?.message || "Recommendations could not be loaded.") });
+      setPredictionMeta({ truncated: Boolean(response?.data?.truncated), total: response?.data?.totalCount, revision: response?.data?.revision, error: response?.success ? "" : (response?.message || "Recommendations could not be loaded.") });
       setPredictions(items);
       setPredictionSummary(summarizePredictions(items, selectedFileId));
     };
@@ -1504,8 +1233,36 @@ export default function MapPage() {
   }, [selectedFileId]);
 
   useEffect(() => {
+    setPredictionReadiness(null);
+    if (!selectedFileId) return;
+    const controller = new AbortController();
+    fetchPredictionReadiness(selectedFileId, controller.signal)
+      .then(response => { if (!controller.signal.aborted) setPredictionReadiness(response?.success && response?.data ? response.data : { unavailable: true }); })
+      .catch(() => { if (!controller.signal.aborted) setPredictionReadiness({ unavailable: true }); });
+    return () => controller.abort();
+  }, [selectedFileId]);
+
+  const loadMoreRecommendations = useCallback(async () => {
+    if (!selectedFileId || loadingMorePredictions || !predictionMeta.truncated || lbResult) return;
+    const generation = predictionGenerationRef.current;
+    setLoadingMorePredictions(true);
+    try {
+      const response = await fetchSitePredictionRecommendations({ fileId: selectedFileId, limit: 200, offset: predictions.length, revision: predictionMeta.revision });
+      if (generation !== predictionGenerationRef.current) return;
+      if (!response?.success) {
+        setPredictionMeta(previous => ({ ...previous, error: response?.message || "More recommendations could not be loaded." }));
+        return;
+      }
+      setPredictions(previous => [...previous, ...asArray(response.data?.data)]);
+      setPredictionMeta({ truncated: Boolean(response.data?.truncated), total: response.data?.totalCount, revision: response.data?.revision, error: "" });
+    } finally {
+      setLoadingMorePredictions(false);
+    }
+  }, [selectedFileId, loadingMorePredictions, predictionMeta.truncated, predictionMeta.revision, predictions.length, lbResult]);
+
+  useEffect(() => {
     setSiteSummary(null); setSiteDetails(null); setSiteIntelligence(null);
-    setLbResult(null); setLbMessage(""); setLbLoading(false);
+    setLbResult(null); setLbRunConfig(null); setLbMessage(""); setLbLoading(false);
     return () => { lbControllerRef.current?.abort(); };
   }, [selectedFileId]);
 
@@ -1519,27 +1276,9 @@ export default function MapPage() {
     setLbLoading(true);
     setLbMessage("");
     setLbResult(null);
+    setLbRunConfig(null);
+    const runConfig = captureAnalysisConfig({ fileId: selectedFileId, method: lbMethod, mlMode: lbMlMode, quantile, taFile: lbTaFile });
     const selectedUpload = uploads.find((upload) => String(upload.id) === String(selectedFileId));
-
-    const applySampleLbFallback = (message) => {
-      const nextPredictions = buildSampleLbPredictions({
-        fileId: selectedFileId,
-        method: lbMethod,
-        mlMode: lbMlMode,
-        quantile,
-        limit: 60,
-      });
-      setLbResult({ ...buildSampleLbResult(nextPredictions, lbMethod), synthetic: true });
-      setPredictionMeta({ truncated: false, error: "" });
-      setLbMessage(message || "Backend has no parsed KPI rows for this sample file, so sample LB/WCF results are shown.");
-      setPredictions(nextPredictions);
-      setPredictionSummary(summarizePredictions(nextPredictions, selectedFileId));
-      setActiveMapPanel("predictions");
-      setSidebarOpen(false);
-      setAnalyticsDrawerOpen(true);
-      setShowPredictions(true);
-      setShowCells(false);
-    };
 
     try {
       const response = await runLbWcfPrediction({
@@ -1556,6 +1295,7 @@ export default function MapPage() {
         const rows = asArray(response.data?.records);
         const nextPredictions = lbRowsToMapPredictions(rows, selectedFileId);
         setLbResult(response.data);
+        setLbRunConfig(runConfig);
         setPredictionMeta({ truncated: false, error: "" });
         setLbMessage(
           nextPredictions.length > 0
@@ -1569,8 +1309,6 @@ export default function MapPage() {
         setAnalyticsDrawerOpen(true);
         setShowPredictions(true);
         setShowCells(false);
-      } else if (isSampleSiteMapKpiUpload(selectedUpload)) {
-        applySampleLbFallback("Using bundled sample KPI rows because backend has no parsed KPI records for this upload.");
       } else {
         const message = response?.message || "Failed to run LB prediction.";
         setLbResult(null);
@@ -1584,9 +1322,6 @@ export default function MapPage() {
       }
     } catch (error) {
       if (controller.signal.aborted || generation !== predictionGenerationRef.current) return;
-      if (isSampleSiteMapKpiUpload(selectedUpload)) {
-        applySampleLbFallback("Using bundled sample KPI rows because backend LB/WCF was not available.");
-      } else {
         const message = error?.message || "Failed to run LB prediction.";
         setLbResult(null);
         setLbMessage(
@@ -1596,21 +1331,54 @@ export default function MapPage() {
         );
         setPredictions([]);
         setPredictionSummary(summarizePredictions([], selectedFileId));
-      }
     } finally {
       if (lbControllerRef.current === controller) setLbLoading(false);
     }
   }, [lbMethod, lbMlMode, lbQuantile, lbTaFile, selectedFileId, uploads]);
 
+  useEffect(() => {
+    setTaPreview(null);
+    setTaPreviewLoading(false);
+    return () => {
+      taPreviewControllerRef.current?.abort();
+      taPreviewControllerRef.current = null;
+    };
+  }, [selectedFileId, lbTaFile]);
+
+  const checkTaFile = async () => {
+    if (!selectedFileId || !lbTaFile) return;
+    taPreviewControllerRef.current?.abort();
+    const controller = new AbortController();
+    taPreviewControllerRef.current = controller;
+    setTaPreviewLoading(true);
+    setTaPreview(null);
+    try {
+      const response = await previewTaInput({ fileId: selectedFileId, taFile: lbTaFile, signal: controller.signal });
+      if (taPreviewControllerRef.current === controller) setTaPreview(response.success ? response.data : { valid: false, message: response.message || "TA preview failed." });
+    } catch (error) {
+      if (error?.name !== "AbortError" && taPreviewControllerRef.current === controller) setTaPreview({ valid: false, message: error.message || "TA preview failed." });
+    } finally {
+      if (taPreviewControllerRef.current === controller) setTaPreviewLoading(false);
+    }
+  };
+
   const lbPredictionControlProps = {
     selectedFileId,
+    selectedSiteFileId,
+    siteDataReady,
+    readiness: predictionReadiness,
     loading: lbLoading,
     method: lbMethod,
     mlMode: lbMlMode,
     quantile: lbQuantile,
     taFile: lbTaFile,
+    taPreview,
+    taPreviewLoading,
+    onPreviewTa: checkTaFile,
     message: lbMessage,
     result: lbResult,
+    runConfig: lbRunConfig,
+    inputsChanged: analysisInputsChanged(lbRunConfig, { fileId: selectedFileId, method: lbMethod, mlMode: lbMlMode, quantile: lbQuantile, taFile: lbTaFile }),
     onRun: runLbPredictionOnMap,
     onMethodChange: setLbMethod,
     onMlModeChange: setLbMlMode,
@@ -1649,7 +1417,6 @@ export default function MapPage() {
     const loadWorstCells = async () => {
       setLoadingWorst(true);
       setWorstMessage("");
-      const selectedUpload = uploads.find((upload) => String(upload.id) === String(selectedFileId));
       try {
         const response = await fetchWorstCells({
           fileId: selectedFileId,
@@ -1661,22 +1428,14 @@ export default function MapPage() {
         const backendRows = response?.success ? asArray(response.data?.data) : [];
         if (backendRows.length > 0) {
           setWorstCells(backendRows);
-        } else if (isSampleSiteMapKpiUpload(selectedUpload)) {
-          setWorstCells(buildSampleWorstCells(selectedMetric, 25));
-          setWorstMessage("Using bundled sample KPI rows for this site map file.");
         } else {
           setWorstCells([]);
           setWorstMessage(response?.message || "No worst cells found. Upload the file as KPI data, then select a KPI metric.");
         }
       } catch (error) {
         if (controller.signal.aborted) return;
-        if (isSampleSiteMapKpiUpload(selectedUpload)) {
-          setWorstCells(buildSampleWorstCells(selectedMetric, 25));
-          setWorstMessage("Using bundled sample KPI rows because backend KPI rows were not available.");
-        } else {
           setWorstCells([]);
           setWorstMessage(error?.message || "Failed to load worst cells for this file.");
-        }
       } finally {
         if (!controller.signal.aborted) setLoadingWorst(false);
       }
@@ -2241,6 +2000,20 @@ export default function MapPage() {
     return lookup;
   }, [alarms]);
 
+  const uploadedAlarmMatches = useMemo(() => {
+    const bySite = new Map();
+    const rows = uploadedMapAlarms.map(row => {
+      const name = row.Name && row.Name !== "Unknown" ? row.Name : "";
+      const node = row.EnodeBID && row.EnodeBID !== "N/A" ? row.EnodeBID : "";
+      const site = matchUploadedAlarm(row, uniqueSites);
+      const alarm = { id: row.id, site: name || node, severity: row.Severity, message: row.AlarmText, metricName: row.AlarmNumber, source: "Uploaded alarm", siteMatch: site || null };
+      if (site) { const key = `${normalizeKey(site.SITEID)}\0${normalizeKey(site.Site_Name)}`; bySite.set(key, [...(bySite.get(key) || []), alarm]); }
+      return alarm;
+    });
+    return { bySite, rows, matched: rows.filter(row => row.siteMatch).length };
+  }, [uploadedMapAlarms, uniqueSites]);
+  const mapAlarmEntries = selectedAlarmUploadId ? uploadedAlarmMatches.rows : alarms;
+
   const worstCellLookup = useMemo(() => {
     const lookup = new Map();
     worstCells.forEach((row) => {
@@ -2503,54 +2276,22 @@ export default function MapPage() {
   const worstCellMapItems = useMemo(() => {
     if (!showWorstSites || selectedPci) return [];
 
-    const isMatch = (left, right) => (
-      left === right ||
-      (left.length >= 5 && right.includes(left)) ||
-      (right.length >= 5 && left.includes(right))
-    );
-
     return asArray(worstCells)
       .map((row, index) => {
-        const rowCellKey = normalizeKey(row?.cellName || row?.cell || row?.shortName || row?.name);
-        const rowSiteKey = normalizeKey(row?.site || row?.siteName || row?.siteId);
-        const matchedSite = filteredSites.find((site) => {
-          const siteKeys = [
-            site.SITEID,
-            site.Site_Name,
-            baseCellKey(site.SITEID),
-            baseCellKey(site.Site_Name),
-          ].map(normalizeKey).filter(Boolean);
-          const siteMatches = rowSiteKey && siteKeys.some((key) => isMatch(rowSiteKey, key));
-          const cellMatches = rowCellKey && site.cells.some((cell) => (
-            isMatch(rowCellKey, normalizeKey(cell.Cell_Name)) ||
-            isMatch(rowCellKey, baseCellKey(cell.Cell_Name))
-          ));
-          return siteMatches || cellMatches;
-        });
-        const fallbackSite = filteredSites.length > 0 ? filteredSites[index % filteredSites.length] : null;
-        const targetSite = matchedSite || fallbackSite;
-        if (!targetSite) return null;
-
-        const matchedCell =
-          targetSite.cells.find((cell) => rowCellKey && isMatch(rowCellKey, normalizeKey(cell.Cell_Name))) ||
-          targetSite.cells.find((cell) => rowCellKey && isMatch(rowCellKey, baseCellKey(cell.Cell_Name))) ||
-          targetSite.cells[0];
+        const location = findWorstCellLocation(row, filteredSites);
+        if (!location) return null;
+        const { site: targetSite, cell: matchedCell } = location;
         const lat = toNumber(matchedCell?.lat) ?? toNumber(targetSite.lat);
         const lon = toNumber(matchedCell?.lon) ?? toNumber(targetSite.lon);
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-        const offsetRing = Math.floor(index / 10) + 1;
-        const offsetAngle = ((index % 10) / 10) * Math.PI * 2;
-        const approxLat = lat + Math.sin(offsetAngle) * 0.0008 * offsetRing;
-        const approxLon = lon + Math.cos(offsetAngle) * 0.0008 * offsetRing;
-
         return {
           ...row,
           __site: targetSite,
           __cell: matchedCell,
-          __lat: matchedSite ? lat : approxLat,
-          __lon: matchedSite ? lon : approxLon,
+          __lat: lat,
+          __lon: lon,
           __rank: Number(row?.rank || index + 1),
-          __approximate: !matchedSite,
+          __siteOnly: !matchedCell,
         };
       })
       .filter(Boolean);
@@ -2562,7 +2303,6 @@ export default function MapPage() {
     return asArray(displayPredictions)
       .slice()
       .sort((left, right) => predictionMapPriority(right) - predictionMapPriority(left))
-      .slice(0, MAX_PREDICTION_MAP_MARKERS)
       .map((prediction, index) => {
         const matchedSite = findPredictionSite(prediction, filteredSites);
         const targetSite = matchedSite;
@@ -2586,7 +2326,8 @@ export default function MapPage() {
           __approximate: !matchedSite,
         };
       })
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, MAX_PREDICTION_MAP_MARKERS);
   }, [displayPredictions, filteredSites, selectedPci, showPredictions]);
 
   useEffect(() => {
@@ -2947,7 +2688,7 @@ export default function MapPage() {
       COVERAGE_CHECK: 0,
       OBSERVE: 0,
     };
-    asArray(displayPredictions).forEach((item) => {
+    asArray(predictionMapItems).forEach((item) => {
       const action = String(item.actionCode || "OBSERVE").toUpperCase();
       predictionCounts[action] = (predictionCounts[action] || 0) + 1;
     });
@@ -2958,13 +2699,13 @@ export default function MapPage() {
       MINOR: 0,
       WARNING: 0,
     };
-    asArray(alarms).forEach((alarm) => {
+    asArray(selectedAlarmUploadId ? mapAlarmEntries.filter(alarm => alarm.siteMatch) : alarms).forEach((alarm) => {
       const severity = String(alarm.severity || "WARNING").toUpperCase();
       alarmCounts[severity] = (alarmCounts[severity] || 0) + 1;
     });
 
     return { cellSectorCounts, predictionCounts, alarmCounts };
-  }, [alarms, deckCells, displayPredictions, getCellSector]);
+  }, [alarms, mapAlarmEntries, selectedAlarmUploadId, deckCells, predictionMapItems, getCellSector]);
 
   const handleDownloadMapPdf = useCallback(async () => {
     if (exportingMapPdf) return;
@@ -2982,7 +2723,7 @@ export default function MapPage() {
       const selectedKpiUpload  = uploads.find((u) => String(u.id) === String(selectedFileId));
       const selectedSiteName   = selectedSiteUpload?.fileName || selectedSiteUpload?.filename || `Site file ${selectedSiteFileId || "-"}`;
       const selectedKpiName    = selectedKpiUpload?.fileName  || selectedKpiUpload?.filename  || `KPI file ${selectedFileId || "-"}`;
-      const syntheticRun = Boolean(lbResult?.synthetic) || /synthetic/i.test(selectedKpiName);
+      const originNotice = predictionOriginNotice(selectedKpiName, lbResult);
       const lbRows = asArray(lbResult?.records);
 
       // ── Colour helpers ────────────────────────────────────────────────────
@@ -3298,7 +3039,7 @@ export default function MapPage() {
       const cW2=Math.floor((contentWidth-20)/6), cH=72, cY2=98, cG=4;
       card(margin+0*(cW2+cG), cY2, cW2, cH, "Total Sites",  formatNumber(filteredSites.length),                              "#2563EB", totalSiteRows>0?`of ${formatNumber(totalSiteRows)} raw`:"");
       card(margin+1*(cW2+cG), cY2, cW2, cH, "Total Cells",  formatNumber(filteredCellCount),                                 "#0EA5E9");
-      card(margin+2*(cW2+cG), cY2, cW2, cH, "Predictions",  formatNumber(activePredictionSummary?.recommendationCount||0),  "#7C3AED", `${formatNumber(activePredictionSummary?.siteCount||0)} sites`);
+      card(margin+2*(cW2+cG), cY2, cW2, cH, "Recommendations",  formatNumber(activePredictionSummary?.recommendationCount||0),  "#7C3AED", `${formatNumber(activePredictionSummary?.siteCount||0)} sites`);
       card(margin+3*(cW2+cG), cY2, cW2, cH, "LB/WCF Rows", formatNumber(lbRows.length),                                    "#1D4ED8", lbResult?"Run this session":"Not run");
       card(margin+4*(cW2+cG), cY2, cW2, cH, "Worst Cells",  formatNumber(worstCellMapItems.length),                        "#EA580C");
       card(margin+5*(cW2+cG), cY2, cW2, cH, "Open Alarms",  formatNumber(alarms.length),                                   "#DC2626", alarmSummary?`C:${alarmSummary.critical||0} M:${alarmSummary.major||0}`:"");
@@ -3315,7 +3056,8 @@ export default function MapPage() {
           ["Site file", selectedSiteName],
           ["KPI file", selectedKpiName],
           ["LB/WCF result", lbResult ? `Rows: ${formatNumber(lbRows.length)} | Not Balanced: ${formatNumber(balanceCounts["Not Balanced"])} | Balanced: ${formatNumber(balanceCounts["Balanced"])}` : (lbMessage||"Not run \u2014 LB/WCF analysis pages will be empty")],
-          ["LB Config", lbResult ? `Method: ${lbMethod}  |  ML Mode: ${lbMlMode}  |  Quantile: ${lbQuantile}` : "LB/WCF not run"],
+          ["LB Config", lbResult && lbRunConfig ? `Method: ${lbRunConfig.method}  |  ML Mode: ${lbRunConfig.mlMode}  |  Quantile: ${lbRunConfig.quantile}  |  TA: ${lbRunConfig.taFile?.name || "None"}` : "LB/WCF not run"],
+          ["LB input SHA-256", lbResult?.inputProvenance?.analysisInputSha256 || "Unavailable"],
           ["Alarm summary", alarmSummary ? `Open: ${formatNumber(alarmSummary.totalOpen)} | C:${alarmSummary.critical||0} M:${alarmSummary.major||0} m:${alarmSummary.minor||0} W:${alarmSummary.warning||0}` : `${formatNumber(alarms.length)} alarms loaded`],
           ["Data quality", `${formatNumber(totalSiteRows)} raw rows | ${formatNumber(missingCoordinateRows)} missing coords | ${coordinateCoverage}% plottable`],
           ["Worst-cell metric", selectedWorstMetricLabel],
@@ -3335,7 +3077,7 @@ export default function MapPage() {
           ["3","LB/WCF Full Predictions \u2014 all recommendations with action, metrics",displayPredictions.length>0?"Data loaded":"No predictions"],
           ["4","Site Analysis \u2014 top sites by predictions, alarms, status breakdown",siteSummary?"Data loaded":"No site analytics"],
           ["5","TA Coverage + LB Row Detail \u2014 per-band TA profile, full LB table",lbResult?"Data loaded":"LB/WCF not run"],
-          ["6","Worst Cell Rankings \u2014 all cells ranked by KPI metric",worstCellMapItems.length>0?"Data loaded":"No worst cells"],
+          ["6","Worst Cell Rankings \u2014 mapped cells ranked by KPI metric",worstCellMapItems.length>0?"Mapped data loaded":"No mapped worst cells"],
           ["7","Alarm Detail \u2014 all open alarms, site, cell, severity, message",alarms.length>0?"Data loaded":"No alarms"],
           ["8","KPI Charts \u2014 band, technology, balance, prediction distributions","Always"],
           ["9","Notes & Methodology","Always"],
@@ -3357,7 +3099,7 @@ export default function MapPage() {
       const rpX=mpX+mpW+16, rpW=pageWidth-rpX-margin;
       let rpY=mpY;
 
-      barChart("Prediction Cells by Action", mapLayerLegendCounts.predictionCounts, predictionColors, rpX, rpY, rpW, 118);
+      barChart("Recommendations by Action", mapLayerLegendCounts.predictionCounts, predictionColors, rpX, rpY, rpW, 118);
       rpY+=118+28;
       barChart("Alarm Cells by Severity",    mapLayerLegendCounts.alarmCounts,      severityColors,    rpX, rpY, rpW, 100);
       rpY+=100+20;
@@ -3392,7 +3134,7 @@ export default function MapPage() {
       // PAGE 3 — LB/WCF Full Prediction Table
       // ═══════════════════════════════════════════════════════════════════
       doc.addPage("a4","landscape");
-      pageTitle("LB/WCF Prediction Analysis \u2014 Full Table", `${formatNumber(displayPredictions.length)} recommendations  \u00b7  ${syntheticRun ? "Source: SYNTHETIC demo" : lbResult ? "Source: LB/WCF Python" : "Source: Rule-based from KPI data"}`);
+      pageTitle("LB/WCF Recommendations \u2014 Full Table", `${formatNumber(displayPredictions.length)} recommendations  \u00b7  ${lbResult ? "Source: LB/WCF analysis" : "Source: Rule-based KPI screening"}`);
 
       // Summary cards
       const sumW=Math.floor((contentWidth-24)/5), sumH=50, sumY=68;
@@ -3405,7 +3147,7 @@ export default function MapPage() {
       let predY=sumY+sumH+12;
 
       if (displayPredictions.length===0) {
-        sectionHeading("Prediction Table \u2014 No Data", margin, predY, contentWidth, "#64748B"); predY+=26;
+        sectionHeading("Recommendations \u2014 No Data", margin, predY, contentWidth, "#64748B"); predY+=26;
         noDataBox(margin, predY, contentWidth, 60,
           lbResult
             ? "LB/WCF was run but produced no predictions. This may mean all cells are balanced."
@@ -3459,7 +3201,7 @@ export default function MapPage() {
         sectionHeading("Top 10 Sites by Prediction Count", margin, saY, halfW2, "#7C3AED"); saY+=24;
         if (topSitesByPred.length) {
           table(
-            ["Site","Predictions"],
+            ["Site","Recommendations"],
             topSitesByPred.map(([site,count])=>[site, formatNumber(count)]),
             margin, saY, [halfW2-70,70], 10,
           );
@@ -3485,7 +3227,7 @@ export default function MapPage() {
         barChart("Site Status Distribution", statusCounts, statusColors, margin, saY, halfW2, 90, "#334155");
 
         // Band prediction breakdown
-        barChart("Predictions by Frequency Band", bandPredCounts, {
+        barChart("Recommendations by Frequency Band", bandPredCounts, {
           L01:"#2563EB",L03:"#10B981",L08:"#F97316",L18:"#8B5CF6",L21:"#EC4899",Unknown:"#64748B",
         }, margin+halfW2+12, saY, halfW2, 90, "#334155");
 
@@ -3514,7 +3256,7 @@ export default function MapPage() {
 
         if (topSitesByPred.length) {
           table(
-            ["Site","Predictions"],
+            ["Site","Recommendations"],
             topSitesByPred.map(([site,count])=>[site, formatNumber(count)]),
             margin+halfW2+6, saYRight, [halfW2-6-70,70], 10,
           );
@@ -3662,8 +3404,8 @@ export default function MapPage() {
       const r2Y=ch3Y+ch3H+18;
       const taChW=Math.floor(contentWidth*0.34), pdChW=Math.floor(contentWidth*0.32), bdChW=contentWidth-taChW-pdChW-ch3G*2;
       taCoverageChart(margin, r2Y, taChW, 185);
-      barChart("Prediction by Action", mapLayerLegendCounts.predictionCounts, predictionColors, margin+taChW+ch3G, r2Y, pdChW, 155, "#7C3AED");
-      barChart("Prediction by Band", bandPredCounts, {
+      barChart("Recommendations by Action", mapLayerLegendCounts.predictionCounts, predictionColors, margin+taChW+ch3G, r2Y, pdChW, 155, "#7C3AED");
+      barChart("Recommendations by Band", bandPredCounts, {
         L01:"#2563EB",L03:"#10B981",L08:"#F97316",L18:"#8B5CF6",Unknown:"#64748B",
       }, margin+taChW+ch3G+pdChW+ch3G, r2Y, bdChW, 155, "#2563EB");
       footer();
@@ -3684,7 +3426,7 @@ export default function MapPage() {
         ["Filter Awareness",`Active filters at export time: ${activeFilters}. All tables and counts reflect the filtered data. Disable filters before exporting for a full-network report.`],
         ["Data Quality",`${formatNumber(totalSiteRows)} raw site rows loaded. ${formatNumber(missingCoordinateRows)} rows had missing/invalid coordinates (${100-coordinateCoverage}% of raw rows) and could not be plotted.`],
         ["Sector Plot (Page 2)","Dots show all visible cells coloured by sector (A/B/C/D). Fan triangles preview azimuth bearings (capped at 400 for performance). Sector colour legend shows the actual colours used."],
-        ["LB/WCF Predictions (Pages 3-5)",syntheticRun ? "SYNTHETIC DEMO: example data, not customer network findings." : lbResult?"Predictions come from the LB/WCF Python service run in this session. Rows without a recommendation or balance flag are excluded.":"LB/WCF was not run. Displayed recommendations are KPI-based screening results and are not forecasts."],
+        ["LB/WCF recommendations (Pages 3-5)", `${originNotice} ${lbResult ? "Recommendations come from the LB/WCF analysis in this session and are not a validated forecast. Rows without a recommendation or balance flag are excluded." : "LB/WCF was not run. Displayed recommendations are KPI-based screening results and are not forecasts."}`],
         ["TA Coverage (Page 5)","Requires the optional TA Distance File. Without it, the TA chart shows a placeholder. Near=<=2km, Mid=2-6km, Far=>6km."],
         ["Site Analysis (Page 4)","Status counts (Good/Watch/Bad/Critical) come from the site analytics service. Top-sites tables are computed from the current prediction and alarm data."],
         [`Alarm Detail (Page 7)`,alarms.length>0?`${formatNumber(alarms.length)} alarms fetched from the backend with status=OPEN for the selected KPI file.`:"No alarms loaded. Ensure a KPI file with alarm data is selected."],
@@ -3712,7 +3454,7 @@ export default function MapPage() {
       setExportingMapPdf(false);
     }
   }, [
-    lbMethod, lbMlMode, lbQuantile, selectedWorstMetricLabel,
+    lbRunConfig, selectedWorstMetricLabel,
     activePredictionSummary,
     alarms,
     alarmSummary,
@@ -3852,11 +3594,12 @@ export default function MapPage() {
   }, [getCellSector, getCellLayer, getColorBySector, getFrequencyBand]);
 
   const getSiteAlarms = useCallback((site) => {
+    if (selectedAlarmUploadId) return uploadedAlarmMatches.bySite.get(`${normalizeKey(site?.SITEID)}\0${normalizeKey(site?.Site_Name)}`) || [];
     const byId = alarmsBySite.get(normalizeKey(site?.SITEID)) || [];
     const byName = alarmsBySite.get(normalizeKey(site?.Site_Name)) || [];
     const byCell = asArray(site?.cells).flatMap((cell) => alarmsBySite.get(normalizeKey(cell.Cell_Name)) || []);
-    return [...byId, ...byName, ...byCell];
-  }, [alarmsBySite]);
+    return [...new Set([...byId, ...byName, ...byCell])];
+  }, [alarmsBySite, selectedAlarmUploadId, uploadedAlarmMatches]);
 
   const getWorstAlarmSeverity = useCallback((site) => {
     return getSiteAlarms(site).reduce((worst, alarm) => {
@@ -3888,7 +3631,7 @@ export default function MapPage() {
             <strong style="color: ${severityMarkerColors[severity] || '#2563EB'};">${severity}</strong>
           </div>
           <div style="display: flex; justify-content: space-between; font-size: 12px; color: #475569;">
-            <span>Prediction count</span>
+            <span>Recommendation count</span>
             <strong style="color: #7C3AED;">${predictionBySite.get(normalizeKey(site.SITEID))?.length || predictionBySite.get(normalizeKey(site.Site_Name))?.length || 0}</strong>
           </div>
           <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: #475569;">
@@ -3900,7 +3643,8 @@ export default function MapPage() {
             <strong style="color: #0F172A; text-align: right;">${siteLabels.bandLabel}</strong>
           </div>
           <div style="background: #F8FAFC; border-radius: 10px; padding: 10px; font-size: 11px; color: #475569;">
-            ${siteAlerts.length > 0 ? `${siteAlerts.length} open alarm(s)` : 'No open alarms for this site.'}
+            ${siteAlerts.length > 0 ? `${siteAlerts.length} matching alarm(s)` : 'No matching alarms for this site.'}
+            ${siteAlerts.slice(0, 5).map(alarm => `<div style="margin-top: 6px;">${DOMPurify.sanitize(String(alarm.message || alarm.metricName || 'Alarm'), { ALLOWED_TAGS: [], ALLOWED_ATTR: [] })} · ${DOMPurify.sanitize(String(alarm.severity || 'Unknown'), { ALLOWED_TAGS: [], ALLOWED_ATTR: [] })}</div>`).join('')}
           </div>
           ${intelligence ? `
             <div style="background: ${clusterTone?.light || '#F8FAFC'}; border: 1px solid ${clusterTone?.fill || '#CBD5E1'}; border-radius: 10px; padding: 10px; font-size: 11px; color: #475569;">
@@ -3940,7 +3684,7 @@ export default function MapPage() {
     const value = item?.averageValue ?? item?.value ?? item?.score ?? "-";
     const severity = item?.severity || "WORST";
     const rank = item?.__rank || item?.rank || "-";
-    const approximate = Boolean(item?.__approximate);
+    const approximate = Boolean(item?.__siteOnly);
 
     return `
       <div style="padding: 0; width: 320px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; border-radius: 12px; overflow: hidden; background: white;">
@@ -3963,7 +3707,7 @@ export default function MapPage() {
             <strong style="color: #DC2626;">${severity}</strong>
           </div>
           <div style="background: ${approximate ? "#FEF2F2" : "#F8FAFC"}; border-radius: 10px; padding: 10px; font-size: 11px; font-weight: 800; color: ${approximate ? "#B91C1C" : "#475569"};">
-            ${approximate ? "Approximate map position: KPI cell did not match the selected site map. Check KPI/site map naming." : "Exact map match found for this worst cell."}
+            ${approximate ? "Site match only: the KPI cell was not found in the selected site map." : "Exact cell identifier matched in the selected site map."}
           </div>
         </div>
       </div>
@@ -4154,7 +3898,7 @@ export default function MapPage() {
     if (map) {
       map.panTo({ lat: site.lat, lng: site.lon });
       map.setZoom(Math.max(zoomLevel, 14));
-      infoWindowRef.current.setContent(createSiteInfoWindow(site));
+      setSafeMapContent(infoWindowRef.current, createSiteInfoWindow(site));
       infoWindowRef.current.setPosition({ lat: site.lat, lng: site.lon });
       infoWindowRef.current.open(map);
     }
@@ -4313,7 +4057,7 @@ export default function MapPage() {
             pixelOffset: new window.google.maps.Size(0, -14),
           });
         }
-        miniTooltipRef.current.setContent(`
+        setSafeMapContent(miniTooltipRef.current, `
           <div style="padding: 8px 10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: white; border-radius: 10px; border: 2px solid ${object.color}; box-shadow: 0 8px 18px rgba(15,23,42,0.18);">
             <div style="font-size: 11px; font-weight: 900; color: ${object.color}; text-transform: uppercase;">${String(object.relationType || "NEIGHBOUR").replaceAll("_", " ")}</div>
             <div style="margin-top: 3px; font-size: 12px; font-weight: 800; color: #111827;">${object.sourceSite?.Site_Name || object.sourceSite?.SITEID || "-" } → ${object.targetSite?.Site_Name || object.targetSite?.SITEID || "-"}</div>
@@ -4356,7 +4100,7 @@ export default function MapPage() {
                   pixelOffset: new window.google.maps.Size(0, -14),
                 });
               }
-              miniTooltipRef.current.setContent(`
+              setSafeMapContent(miniTooltipRef.current, `
                 <div style="padding: 8px 10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: white; border-radius: 10px; border: 2px solid ${object.color}; box-shadow: 0 8px 18px rgba(15,23,42,0.18);">
                   <div style="font-size: 11px; font-weight: 900; color: ${object.categoryColor || object.color}; text-transform: uppercase;">${object.handoverCategory || "NEIGHBOR"} HANDOVER</div>
                   <div style="margin-top: 3px; font-size: 12px; font-weight: 800; color: #111827;">${object.sourceSite?.Site_Name || object.sourceSite?.SITEID || "-"} -> ${object.targetSite?.Site_Name || object.targetSite?.SITEID || "-"}</div>
@@ -4451,7 +4195,7 @@ export default function MapPage() {
             pixelOffset: new window.google.maps.Size(0, -16),
           });
         }
-        miniTooltipRef.current.setContent(createSiteInfoWindow(object));
+        setSafeMapContent(miniTooltipRef.current, createSiteInfoWindow(object));
         miniTooltipRef.current.setPosition({ lat: coordinate[1], lng: coordinate[0] });
         miniTooltipRef.current.open(map);
       },
@@ -4498,7 +4242,7 @@ export default function MapPage() {
           miniTooltipRef.current.close();
           miniTooltipRef.current = null;
         }
-        infoWindowRef.current.setContent(createCellInfoWindow(object));
+        setSafeMapContent(infoWindowRef.current, createCellInfoWindow(object));
         infoWindowRef.current.setPosition({ lat: coordinate[1], lng: coordinate[0] });
         infoWindowRef.current.open(map);
         setSelectedCell(object);
@@ -4521,7 +4265,7 @@ export default function MapPage() {
             pixelOffset: new window.google.maps.Size(0, -12),
           });
         }
-        miniTooltipRef.current.setContent(createCellInfoWindow(object));
+        setSafeMapContent(miniTooltipRef.current, createCellInfoWindow(object));
         miniTooltipRef.current.setPosition({ lat: coordinate[1], lng: coordinate[0] });
         miniTooltipRef.current.open(map);
       },
@@ -4552,7 +4296,7 @@ export default function MapPage() {
         const cell = object.__cell;
         const site = object.__site;
         if (cell) {
-          infoWindowRef.current.setContent(createWorstCellInfoWindow(object));
+          setSafeMapContent(infoWindowRef.current, createWorstCellInfoWindow(object));
           infoWindowRef.current.setPosition({ lat: Number(object.__lat), lng: Number(object.__lon) });
           infoWindowRef.current.open(map);
           setSelectedCell(cell);
@@ -4575,12 +4319,12 @@ export default function MapPage() {
             pixelOffset: new window.google.maps.Size(0, -18),
           });
         }
-        miniTooltipRef.current.setContent(`
+        setSafeMapContent(miniTooltipRef.current, `
           <div style="padding: 8px 10px; font-family: -apple-system, system-ui; background: white; border-radius: 10px; border: 2px solid #DC2626; box-shadow: 0 8px 18px rgba(220,38,38,0.25);">
             <div style="font-size: 11px; font-weight: 900; color: #DC2626; text-transform: uppercase;">Worst Cell #${object.__rank || "-"}</div>
             <div style="margin-top: 3px; font-size: 12px; font-weight: 800; color: #111827;">${object.cellName || object.cell || object.__cell?.Cell_Name || "Unknown cell"}</div>
             <div style="margin-top: 2px; font-size: 11px; color: #64748B;">${object.site || object.__site?.Site_Name || ""}</div>
-            ${object.__approximate ? `<div style="margin-top: 6px; border-radius: 6px; background: #FEF2F2; padding: 5px 6px; font-size: 10px; font-weight: 800; color: #B91C1C;">Approximate position: KPI cell did not match the selected site map.</div>` : ""}
+            ${object.__siteOnly ? `<div style="margin-top: 6px; border-radius: 6px; background: #FEF2F2; padding: 5px 6px; font-size: 10px; font-weight: 800; color: #B91C1C;">Site match only: KPI cell was not found in the selected site map.</div>` : ""}
           </div>
         `);
         miniTooltipRef.current.setPosition({ lat: coordinate[1], lng: coordinate[0] });
@@ -4631,7 +4375,7 @@ export default function MapPage() {
         if (!infoWindowRef.current) {
           infoWindowRef.current = new window.google.maps.InfoWindow();
         }
-        infoWindowRef.current.setContent(`
+        setSafeMapContent(infoWindowRef.current, `
           <div style="width: 310px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
             <div style="font-size: 11px; font-weight: 900; color: ${actionColor}; text-transform: uppercase; margin-bottom: 5px;">
               ${String(object.__actionCode).replaceAll("_", " ")}
@@ -4704,7 +4448,7 @@ export default function MapPage() {
                   pixelOffset: new window.google.maps.Size(0, -16),
                 });
               }
-              miniTooltipRef.current.setContent(`
+              setSafeMapContent(miniTooltipRef.current, `
                 <div style="padding: 8px 10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: white; border-radius: 10px; border: 2px solid ${object.__issueColor}; box-shadow: 0 8px 18px rgba(15,23,42,0.18);">
                   <div style="font-size: 11px; font-weight: 900; color: ${object.__issueColor}; text-transform: uppercase;">${object.__issueLabel} / ${String(object.status || "NORMAL").toUpperCase()}</div>
                   <div style="margin-top: 3px; font-size: 12px; font-weight: 800; color: #111827;">${object.site || object.siteName || object.siteId || "-"}</div>
@@ -4828,7 +4572,7 @@ export default function MapPage() {
             pixelOffset: new window.google.maps.Size(0, -14),
           });
         }
-        miniTooltipRef.current.setContent(`
+        setSafeMapContent(miniTooltipRef.current, `
           <div style="padding: 8px 10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: white; border-radius: 10px; border: 2px solid ${item.color}; box-shadow: 0 8px 18px rgba(15,23,42,0.18);">
             <div style="font-size: 11px; font-weight: 900; color: ${item.categoryColor || item.color}; text-transform: uppercase;">${item.handoverCategory || "NEIGHBOR"} HANDOVER</div>
             <div style="margin-top: 3px; font-size: 12px; font-weight: 800; color: #111827;">${item.sourceSite?.Site_Name || item.sourceSite?.SITEID || "-"} → ${item.targetSite?.Site_Name || item.targetSite?.SITEID || "-"}</div>
@@ -4954,7 +4698,7 @@ export default function MapPage() {
             }
           });
 
-          infoWindowRef.current.setContent(createCellInfoWindow(cell));
+          setSafeMapContent(infoWindowRef.current, createCellInfoWindow(cell));
           infoWindowRef.current.setPosition(event.latLng);
           infoWindowRef.current.open(map);
           setSelectedCell(cell);
@@ -5050,7 +4794,7 @@ export default function MapPage() {
     alarmMarkersRef.current.forEach((marker) => marker.setMap(null));
     alarmMarkersRef.current.clear();
 
-    if (!map || !window.google || !showAlarms || alarms.length === 0) return;
+    if (!map || !window.google || !showAlarms || mapAlarmEntries.length === 0) return;
 
     filteredSites.forEach((site) => {
       const siteAlarms = getSiteAlarms(site);
@@ -5081,7 +4825,7 @@ export default function MapPage() {
 
       alarmMarkersRef.current.set(site.SITEID, marker);
     });
-  }, [map, filteredSites, alarms, showAlarms, getSiteAlarms, getWorstAlarmSeverity, zoomLevel]);
+  }, [map, filteredSites, mapAlarmEntries, showAlarms, getSiteAlarms, getWorstAlarmSeverity, zoomLevel]);
 
   useEffect(() => {
     predictionMarkersRef.current.forEach((marker) => marker.setMap(null));
@@ -5187,7 +4931,7 @@ export default function MapPage() {
               </div>
             `).join("")
           : `<div style="font-size: 12px; color: #64748B; margin-top: 8px;">No nearby neighbour candidates found in site master data.</div>`;
-        infoWindowRef.current.setContent(`
+        setSafeMapContent(infoWindowRef.current, `
           <div style="width: 300px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
             <div style="font-size: 11px; font-weight: 800; color: ${markerColor}; text-transform: uppercase; margin-bottom: 4px;">
               ${String(actionCode).replaceAll("_", " ")}
@@ -5248,7 +4992,7 @@ export default function MapPage() {
     if (map && markerItem) {
       map.panTo({ lat: Number(markerItem.__lat), lng: Number(markerItem.__lon) });
       map.setZoom(Math.max(zoomLevel, 15));
-      infoWindowRef.current.setContent(createWorstCellInfoWindow(markerItem));
+      setSafeMapContent(infoWindowRef.current, createWorstCellInfoWindow(markerItem));
       infoWindowRef.current.setPosition({ lat: Number(markerItem.__lat), lng: Number(markerItem.__lon) });
       infoWindowRef.current.open(map);
     }
@@ -5417,6 +5161,10 @@ export default function MapPage() {
                 formatNumber={formatNumber}
                 lbPredictionControlProps={lbPredictionControlProps}
                 showAlarms={showAlarms}
+                alarmUploads={mapAlarmUploads}
+                selectedAlarmUploadId={selectedAlarmUploadId}
+                onAlarmUploadChange={setSelectedAlarmUploadId}
+                uploadedAlarmStatus={`${uploadedAlarmStatus} ${uploadedMapAlarms.length ? `${uploadedAlarmMatches.matched} matched to unique sites; ${uploadedMapAlarms.length - uploadedAlarmMatches.matched} unmatched or ambiguous.` : ""}`}
                 onToggleAlarms={() => setShowAlarms(!showAlarms)}
                 showTechHandovers={showTechHandovers}
                 onToggleTechHandovers={() => setShowTechHandovers((value) => !value)}
@@ -5580,7 +5328,7 @@ export default function MapPage() {
                 <div className="mt-3 rounded-lg bg-white p-2 text-[11px] leading-5 text-slate-600">
                   {activeMapPanel === "worstCells" && showWorstSites && "Worst Cells: red numbered WC markers show the lowest ranked KPI performers. Orange site markers show poor site health."}
                   {activeMapPanel === "worstCells" && !showWorstSites && "Worst Cells are hidden. Turn on the Worst Sites layer to show red WC markers and rankings."}
-                  {activeMapPanel === "predictions" && "Predictions: purple markers show sites where the system recommends load balance, quality, capacity, or coverage actions."}
+                  {activeMapPanel === "predictions" && "Recommendations: purple markers show sites where the system suggests load balance, quality, capacity, or coverage review."}
                   {activeMapPanel === "alarms" && "Alarms: red/orange/blue markers show open KPI alarms by severity for the selected KPI file."}
                 </div>
               </div>
@@ -5624,9 +5372,9 @@ export default function MapPage() {
                       <div className="text-base font-black text-orange-700">{formatNumber(worstSites.length)}</div>
                     </div>
                   </div>
-                  {worstCells.length > 0 && worstCellMapItems.some((item) => item.__approximate) && (
+                  {worstCells.length > worstCellMapItems.length && (
                     <div className="mt-2 rounded-lg bg-red-100 px-2 py-1.5 text-[11px] font-bold text-red-700">
-                      Some worst-cell markers are approximate because KPI cell names did not match the selected site map.
+                      {worstCells.length - worstCellMapItems.length} loaded worst-cell records have no marker in the current map scope. Check site filters and identifier mappings.
                     </div>
                   )}
 
@@ -5824,7 +5572,7 @@ export default function MapPage() {
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Sparkles className="h-4 w-4 text-purple-600" />
-                      <span className="text-sm font-bold text-purple-900">Site Prediction</span>
+                      <span className="text-sm font-bold text-purple-900">Site Recommendations</span>
                     </div>
                     <span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold text-purple-700">
                       {formatNumber(activePredictionSummary?.recommendationCount)}
@@ -5910,29 +5658,29 @@ export default function MapPage() {
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <AlertTriangle className="h-4 w-4 text-red-600" />
-                      <span className="text-sm font-bold text-red-900">Open Alarms</span>
+                      <span className="text-sm font-bold text-red-900">{selectedAlarmUploadId ? "Uploaded alarm rows" : "Open KPI alarms"}</span>
                     </div>
                     <span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold text-red-700">
-                      {formatNumber(alarmSummary?.totalOpen ?? alarms.length)}
+                      {formatNumber(selectedAlarmUploadId ? mapAlarmEntries.length : alarmSummary?.totalOpen ?? alarms.length)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 gap-2 text-center text-[10px] font-bold">
+                  {!selectedAlarmUploadId && <div className="grid grid-cols-4 gap-2 text-center text-[10px] font-bold">
                     <div className="rounded-lg bg-white p-2 text-red-700">C {formatNumber(alarmSummary?.severityCounts?.CRITICAL)}</div>
                     <div className="rounded-lg bg-white p-2 text-orange-700">M {formatNumber(alarmSummary?.severityCounts?.MAJOR)}</div>
                     <div className="rounded-lg bg-white p-2 text-amber-700">m {formatNumber(alarmSummary?.severityCounts?.MINOR)}</div>
                     <div className="rounded-lg bg-white p-2 text-blue-700">W {formatNumber(alarmSummary?.severityCounts?.WARNING)}</div>
-                  </div>
+                  </div>}
                   <div className="mt-3 max-h-44 space-y-2 overflow-y-auto pr-1">
-                    {asArray(alarms).slice(0, 8).map((alarm) => (
+                    {asArray(mapAlarmEntries).slice(0, 8).map((alarm) => (
                       <button
                         key={alarm.id}
                         type="button"
                         onClick={() => {
-                          const mapSite = uniqueSites.find((site) =>
+                          const mapSite = alarm.siteMatch || (!selectedAlarmUploadId && uniqueSites.find((site) =>
                             normalizeKey(site.SITEID) === normalizeKey(alarm.site) ||
                             normalizeKey(site.Site_Name) === normalizeKey(alarm.site) ||
                             site.cells.some((cell) => normalizeKey(cell.Cell_Name) === normalizeKey(alarm.cellName)),
-                          );
+                          ));
                           if (mapSite) handleSiteMarkerClick(mapSite);
                         }}
                         className="w-full rounded-lg border border-red-100 bg-white p-2 text-left hover:border-red-300 hover:bg-red-50"
@@ -5946,8 +5694,8 @@ export default function MapPage() {
                         </div>
                       </button>
                     ))}
-                    {asArray(alarms).length === 0 && (
-                      <p className="text-xs text-slate-500">No open KPI alarms found for this file.</p>
+                    {asArray(mapAlarmEntries).length === 0 && (
+                      <p className="text-xs text-slate-500">No alarm rows found for this selection.</p>
                     )}
                   </div>
                 </div>
@@ -6029,7 +5777,7 @@ export default function MapPage() {
                 <div className="rounded-xl border border-purple-500/30 bg-purple-950/30 p-3">
                   <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-purple-400">
                     <Sparkles className="h-4 w-4" />
-                    Predictions
+                    Recommendations
                   </div>
                   <div className="mt-1.5 text-2xl font-black text-purple-300">
                     {formatNumber(showPredictions ? predictionMarkerCount : 0)}
@@ -6667,7 +6415,12 @@ export default function MapPage() {
                   plotted={predictionMarkerCount}
                   visible={showPredictions}
                   truncated={predictionMeta.truncated}
-                  synthetic={Boolean(lbResult?.synthetic) || /synthetic/i.test(uploads.find(upload => String(upload.id) === String(selectedFileId))?.fileName || "")}
+                  total={predictionMeta.total}
+                  loadingMore={loadingMorePredictions}
+                  onLoadMore={loadMoreRecommendations}
+                  originNotice={predictionOriginNotice(uploads.find(upload => String(upload.id) === String(selectedFileId))?.fileName, lbResult)}
+                  readiness={predictionReadiness}
+                  analysisResult={lbResult}
                   onFocus={handleSiteMarkerClick}
                 />
               </div>
@@ -6675,9 +6428,9 @@ export default function MapPage() {
 
             {activeMapPanel === "alarms" && (
               <div className="rounded-2xl border border-red-500/30 bg-slate-900/60 p-4 shadow-lg space-y-3">
-                <div className="text-xs font-black text-red-400 uppercase tracking-wider">Active Alarms</div>
+                <div className="text-xs font-black text-red-400 uppercase tracking-wider">{selectedAlarmUploadId ? "Uploaded alarm rows" : "Open KPI alarms"}</div>
                 <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-1">
-                  {asArray(alarms).slice(0, 18).map((alarm, index) => (
+                  {asArray(mapAlarmEntries).slice(0, 18).map((alarm, index) => (
                     <button
                       key={`right-alarm-${alarm.id || index}`}
                       type="button"
@@ -6690,7 +6443,7 @@ export default function MapPage() {
                       <div className="mt-1.5 truncate text-[11px] font-semibold text-white">{alarm.message || alarm.recommendation || alarm.metricName || "Alarm context"}</div>
                     </button>
                   ))}
-                  {asArray(alarms).length === 0 && <p className="text-sm text-slate-400">No open alarms found for the selected KPI file.</p>}
+                  {asArray(mapAlarmEntries).length === 0 && <p className="text-sm text-slate-400">No alarm rows found for this selection.</p>}
                 </div>
               </div>
             )}

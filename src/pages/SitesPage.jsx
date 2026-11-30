@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Activity,
@@ -14,6 +14,8 @@ import {
   Target,
 } from "lucide-react";
 import { fetchUploads } from "@/features/uploads/services/uploadService";
+import { isKpiUpload, isSiteUpload } from "@/features/uploads/uploadType.mjs";
+import { apiFetch } from "@/shared/api/apiClient";
 import {
   fetchSiteDetails,
   fetchSiteIntelligence,
@@ -44,12 +46,6 @@ const actionClasses = {
   QUALITY_CHECK: "border-red-200 bg-red-50 text-red-700",
   OBSERVE: "border-emerald-200 bg-emerald-50 text-emerald-700",
 };
-
-function isKpiUpload(upload) {
-  return [upload?.remarks, upload?.fileName, upload?.originalName]
-    .filter(Boolean)
-    .some((value) => String(value).toLowerCase().includes("kpi"));
-}
 
 function number(value) {
   return Number(value || 0).toLocaleString();
@@ -162,9 +158,40 @@ function EmptyState({ text }) {
   );
 }
 
+function SiteInventory({ uploads }) {
+  const siteUploads = useMemo(() => uploads.filter(isSiteUpload), [uploads]);
+  const [fileId, setFileId] = useState("");
+  const [page, setPage] = useState(1);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!siteUploads.some(item => String(item.id) === fileId)) {
+      setPage(1);
+      setFileId(String(siteUploads[0]?.id || ""));
+    }
+  }, [siteUploads, fileId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setResult(null); setError("");
+    if (fileId) apiFetch("upload/site-data", { query: { fileId, page, limit: 100 }, signal: controller.signal, authRequired: true })
+      .then(response => { if (!controller.signal.aborted) setResult(response); })
+      .catch(error => { if (!controller.signal.aborted) setError(error.message || "Site inventory could not be loaded."); });
+    return () => controller.abort();
+  }, [fileId, page]);
+  return <section aria-label="Site upload inventory" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <h2 className="text-lg font-semibold text-slate-950">Site upload inventory</h2>
+    <p className="mt-1 text-sm text-slate-500">Site records come only from the selected site upload. KPI analytics below use a separate KPI upload.</p>
+    <label className="mt-3 block text-sm font-medium">Site upload file<select aria-label="Site upload file" value={fileId} onChange={event => { setResult(null); setPage(1); setFileId(event.target.value); }} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2">{!siteUploads.length && <option value="">No site uploads</option>}{siteUploads.map(upload => <option key={upload.id} value={upload.id}>#{upload.id} - {upload.fileName}</option>)}</select></label>
+    {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
+    {result && <><p className="mt-3 text-sm text-slate-600">{number(result.pagination?.totalCount)} records in this file · page {page} of {Math.max(1, result.pagination?.totalPages || 0)}</p><div className="mt-2 overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead><tr>{["Site", "Cell", "Technology", "Latitude", "Longitude"].map(label => <th key={label} className="border-b px-2 py-2">{label}</th>)}</tr></thead><tbody>{asArray(result.data).map(row => <tr key={row.id} className="border-b"><td className="px-2 py-2">{row.Site_Name || row.SITEID || "—"}</td><td className="px-2 py-2">{row.Cell_Name || "—"}</td><td className="px-2 py-2">{row.Tech || row.Technology || "—"}</td><td className="px-2 py-2">{row.Latitude ?? "—"}</td><td className="px-2 py-2">{row.Longitude ?? "—"}</td></tr>)}</tbody></table></div><div className="mt-3 flex gap-2"><button type="button" disabled={page <= 1} onClick={() => setPage(value => value - 1)} className="rounded border px-3 py-1 disabled:opacity-40">Previous</button><button type="button" disabled={!result.pagination?.hasNextPage} onClick={() => setPage(value => value + 1)} className="rounded border px-3 py-1 disabled:opacity-40">Next</button></div></>}
+  </section>;
+}
+
 export default function SitesPage() {
   const [uploads, setUploads] = useState([]);
   const [selectedFileId, setSelectedFileId] = useState("");
+  const currentKpiFile = useRef("");
+  currentKpiFile.current = selectedFileId;
   const [summary, setSummary] = useState(null);
   const [predictionSummary, setPredictionSummary] = useState(null);
   const [predictions, setPredictions] = useState([]);
@@ -249,14 +276,16 @@ export default function SitesPage() {
     if (!fileId) return;
     setLoadingAnalytics(true);
     setMessage("");
+    setSummary(null); setSiteIntelligence(null); setPredictions([]); setPredictionSummary(null);
     setSiteDetails(null);
     setSelectedSite("");
 
     const [summaryResponse, intelligenceResponse] = await Promise.all([
       fetchSiteSummary(fileId),
-      fetchSiteIntelligence(fileId, 20),
+      fetchSiteIntelligence(fileId, null, 20),
     ]);
     await loadPredictions(fileId);
+    if (String(fileId) !== currentKpiFile.current) return;
 
     if (summaryResponse?.success) {
       setSummary(summaryResponse.data);
@@ -284,6 +313,7 @@ export default function SitesPage() {
     setLoadingDetails(true);
     setMessage("");
     const response = await fetchSiteDetails(fileId, siteName);
+    if (String(fileId) !== currentKpiFile.current) return;
     if (response?.success) {
       setSiteDetails(response.data);
     } else {
@@ -300,6 +330,8 @@ export default function SitesPage() {
       fetchSitePredictionSummary(fileId),
       fetchSitePredictionRecommendations({ fileId, site, limit: 80 }),
     ]);
+
+    if (String(fileId) !== currentKpiFile.current) return;
 
     if (summaryResponse?.success) {
       setPredictionSummary(summaryResponse.data);
@@ -340,7 +372,9 @@ export default function SitesPage() {
           </button>
         </div>
 
+        <SiteInventory uploads={uploads} />
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="mb-3 text-lg font-semibold text-slate-950">KPI-based site analytics</h2>
           <div className="grid gap-4 md:grid-cols-[1fr_360px]">
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700">KPI Upload File</label>

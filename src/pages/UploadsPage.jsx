@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { uploadSitesFile, uploadKpisFileWithProgress, previewKpisFile, fetchUploadJob, fetchUploadJobs, retryUploadJob, fetchUploads, deleteUploadById } from "@/features/uploads/services/uploadService";
 import { uploadAlarmFile } from "@/features/alarms/services/alarmsService";
+import { isKpiUpload } from "@/features/uploads/uploadType.mjs";
 import { useAuth } from "@/shared/context/AuthContext";
 import { fetchCompanies } from "@/shared/api/companyService";
 
@@ -157,11 +158,7 @@ export default function UploadsPage() {
   };
 
   const acceptedFormats = [".xlsx", ".xls", ".csv"];
-  const isKpiUploadEntry = (upload) => {
-    return [upload?.remarks, upload?.fileName, upload?.originalName]
-      .filter(Boolean)
-      .some((value) => String(value).toLowerCase().includes("kpi"));
-  };
+  const isKpiUploadEntry = isKpiUpload;
 
   const loadUploadJobs = async () => {
     try {

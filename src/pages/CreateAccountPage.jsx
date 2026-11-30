@@ -28,9 +28,9 @@ function normalizeRole(role) {
 }
 
 function statusClasses(status) {
-  return normalizeRole(status) === "BLOCKED"
-    ? "border-red-100 bg-red-50 text-red-700"
-    : "border-emerald-100 bg-emerald-50 text-emerald-700";
+  if (normalizeRole(status) === "ACTIVE") return "border-emerald-100 bg-emerald-50 text-emerald-700";
+  if (normalizeRole(status) === "BLOCKED") return "border-red-100 bg-red-50 text-red-700";
+  return "border-amber-100 bg-amber-50 text-amber-800";
 }
 
 export default function CreateAccountPage() {
@@ -128,6 +128,7 @@ export default function CreateAccountPage() {
     }
     setSaving(false);
   }
+
 
   if (!isSuperAdmin) {
     return (

@@ -90,12 +90,12 @@ export async function fetchSitePredictionSummary(fileId) {
   }
 }
 
-export async function fetchSitePredictionRecommendations({ fileId, site, limit = 50, signal }) {
+export async function fetchSitePredictionRecommendations({ fileId, site, limit = 50, offset = 0, revision, signal }) {
   try {
     return await apiFetch("site-prediction/recommendations", {
       method: "GET",
       signal,
-      query: { fileId, site, limit },
+      query: { fileId, site, limit, offset, revision },
     });
   } catch (error) {
     if (error?.name === "AbortError") throw error;
@@ -106,6 +106,16 @@ export async function fetchSitePredictionRecommendations({ fileId, site, limit =
       data: null,
     };
   }
+}
+
+export async function fetchPredictionReadiness(fileId, signal) {
+  return apiFetch("site-prediction/readiness", { query: { fileId }, signal, authRequired: true });
+}
+
+export async function previewTaInput({ fileId, taFile, signal }) {
+  const body = new FormData();
+  body.append("taFile", taFile);
+  return apiFetch("site-prediction/ta-preview", { method: "POST", query: { fileId }, body, signal, authRequired: true });
 }
 
 export async function runLbWcfPrediction({ fileId, taFile, method = "both", quantile = 0.1, mlMode = 3, signal }) {

@@ -113,6 +113,7 @@ export default function DashboardPage() {
   const selectedDashboardFileId = String(selectedFileId || "");
   const setSelectedDashboardFileId = setSelectedFileId;
   const isSuperAdmin = String(user?.role || "").toUpperCase() === "SUPER_ADMIN";
+  const canEditThresholds = isSuperAdmin || (String(user?.role || "").toUpperCase() === "ADMIN" && Boolean(selectedDashboardFileId));
   const effectiveCompanyId = isSuperAdmin
     ? selectedCompanyId || undefined
     : user?.companyId || undefined;
@@ -139,6 +140,9 @@ export default function DashboardPage() {
   const thresholdFetchRequestIdRef = useRef(0);
   const saveTimeout = useRef(null);
   const skipThresholdAutosaveRef = useRef(false);
+  const thresholdDirtyRef = useRef(false);
+  const thresholdScopeRef = useRef(selectedDashboardFileId);
+  thresholdScopeRef.current = selectedDashboardFileId;
   const thresholdImportInputRef = useRef(null);
 
   const performanceToThresholdMap = {
@@ -401,6 +405,7 @@ export default function DashboardPage() {
   }
 
   const handleRefreshDashboardData = useCallback(async () => {
+    if (!selectedDashboardFileId) return;
     const fileId = selectedDashboardFileId || undefined;
     setRefreshingData(true);
     try {
@@ -420,6 +425,8 @@ export default function DashboardPage() {
   }, [selectedDashboardFileId, effectiveCompanyId, loadDynamicPerformanceData]);
 
   async function handleUpdateThresholdSetting() {
+    if (!canEditThresholds) return;
+    const savingScope = selectedDashboardFileId;
     try {
       setSaving(true);
       setSaveSuccess(false);
@@ -438,6 +445,7 @@ export default function DashboardPage() {
         },
         selectedDashboardFileId || undefined,
       );
+      if (savingScope !== thresholdScopeRef.current) return;
       if (res?.success) {
         setDefaultThresholds(body);
         setDefaultThresholdOperators(thresholdOperators);
@@ -448,6 +456,8 @@ export default function DashboardPage() {
         );
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 2000);
+      } else {
+        setThresholdTransferMessage({ type: "error", text: res?.message || "Thresholds could not be saved." });
       }
     } catch (error) {
       console.error("Error updating threshold settings:", error);
@@ -455,6 +465,11 @@ export default function DashboardPage() {
       setSaving(false);
     }
   }
+
+  useEffect(() => {
+    thresholdDirtyRef.current = false;
+    if (saveTimeout.current) clearTimeout(saveTimeout.current);
+  }, [selectedDashboardFileId]);
 
   useEffect(() => {
     if (isInitialMount.current) {
@@ -467,13 +482,14 @@ export default function DashboardPage() {
       return;
     }
 
-    if (Object.keys(thresholds).length === 0) return;
+    if (!canEditThresholds || !thresholdDirtyRef.current || Object.keys(thresholds).length === 0) return;
 
     if (saveTimeout.current) {
       clearTimeout(saveTimeout.current);
     }
 
     saveTimeout.current = setTimeout(() => {
+      thresholdDirtyRef.current = false;
       handleUpdateThresholdSetting();
     }, 800);
 
@@ -482,7 +498,7 @@ export default function DashboardPage() {
         clearTimeout(saveTimeout.current);
       }
     };
-  }, [thresholds, thresholdOperators]);
+  }, [thresholds, thresholdOperators, canEditThresholds]);
 
   useEffect(() => {
     if (hasHydratedSelectionRef.current) return;
@@ -570,6 +586,11 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!isScopeHydrated || !isDashboardScopeReady) return;
+    if (!selectedDashboardFileId) {
+      setDashboardData(null); setPerformanceData(null); setDynamicPerformanceEntries([]);
+      setLoading(false); setDynamicPerformanceLoading(false);
+      return;
+    }
     const fileId = selectedDashboardFileId || undefined;
     const scopeKey = getDashboardScopeCacheKey(selectedDashboardFileId, effectiveCompanyId);
     const cached = dashboardRuntimeCacheByScope[scopeKey];
@@ -690,6 +711,7 @@ export default function DashboardPage() {
     const thresholdKey =
       performanceToThresholdMap[performanceKey] || performanceKey;
 
+    thresholdDirtyRef.current = true;
     setThresholds((prev) => ({
       ...prev,
       [thresholdKey]: value === "" ? 0 : parseFloat(value) || 0,
@@ -708,6 +730,7 @@ export default function DashboardPage() {
   const handleThresholdOperatorChange = (performanceKey, operator) => {
     const thresholdKey =
       performanceToThresholdMap[performanceKey] || performanceKey;
+    thresholdDirtyRef.current = true;
     setThresholdOperators((prev) => ({
       ...prev,
       [thresholdKey]: operator,
@@ -864,6 +887,7 @@ export default function DashboardPage() {
         ...importedOperators,
       };
 
+      thresholdDirtyRef.current = true;
       setThresholds(nextThresholds);
       setThresholdOperators(nextThresholdOperators);
 
@@ -1000,7 +1024,7 @@ export default function DashboardPage() {
                   aria-label="KPI file scope"
                   className="w-full max-w-[320px] px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-700"
                 >
-                  <option value="">All KPI uploads</option>
+                  {!dashboardFileOptions.length && <option value="">No KPI uploads</option>}
                   {dashboardFileOptions.map((file) => (
                     <option key={file.id} value={String(file.id)}>
                       #{file.id} - {file.fileName || "Unnamed file"}
@@ -1011,7 +1035,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={handleRefreshDashboardData}
-                disabled={refreshingData}
+                disabled={refreshingData || !selectedDashboardFileId}
                 className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition ${
                   refreshingData
                     ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
@@ -1098,9 +1122,9 @@ export default function DashboardPage() {
 
                 <button
                   onClick={handleImportThresholdClick}
-                  disabled={importingThresholds || exportingThresholds}
+                  disabled={!canEditThresholds || importingThresholds || exportingThresholds}
                   className={`flex items-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold transition-all duration-200 border ${
-                    importingThresholds || exportingThresholds
+                    !canEditThresholds || importingThresholds || exportingThresholds
                       ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed"
                       : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
                   }`}
@@ -1115,14 +1139,16 @@ export default function DashboardPage() {
 
                 <button
                   onClick={() => setShowThresholds((prev) => !prev)}
-                  className={`flex items-center gap-3 px-8 py-4 rounded-2xl text-base font-bold transition-all duration-300 shadow-lg hover:shadow-xl ${
+                  disabled={!canEditThresholds}
+                  title={!canEditThresholds ? "A company administrator and selected KPI file are required to change thresholds." : undefined}
+                  className={`flex items-center gap-3 px-8 py-4 rounded-2xl text-base font-bold transition-all duration-300 shadow-lg hover:shadow-xl disabled:cursor-not-allowed disabled:opacity-50 ${
                     showThresholds
                       ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white scale-105"
                       : "bg-white text-slate-700 hover:bg-slate-50 border-2 border-slate-200"
                   }`}
                 >
-                  {showThresholds ? <EyeOff size={20} /> : <Eye size={20} />}
-                  {showThresholds ? "Hide Thresholds" : "Set Thresholds"}
+                  {showThresholds && canEditThresholds ? <EyeOff size={20} /> : <Eye size={20} />}
+                  {showThresholds && canEditThresholds ? "Hide Thresholds" : "Set Thresholds"}
                 </button>
               </div>
             </div>
@@ -1217,7 +1243,7 @@ export default function DashboardPage() {
 
                         {/* Threshold Input or Info */}
                         <div>
-                          {showThresholds && hasThreshold ? (
+                          {showThresholds && canEditThresholds && hasThreshold ? (
                             <>
                               <input
                                 type="number"
